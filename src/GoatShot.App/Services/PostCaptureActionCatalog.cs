@@ -22,10 +22,10 @@ public static class PostCaptureActionCatalog
     [
         new(PostCaptureAction.ShowGallery,
             "Show capture gallery",
-            "Shows your screenshots without image controls. Hover to keep the gallery open; double-click an image for actions."),
+            "Hover to keep the gallery open. Double-click an image or press Enter for actions."),
         new(PostCaptureAction.CopyQuietly,
             "Copy quietly",
-            "Copies to the clipboard and saves to the library without opening anything."),
+            "Skips the gallery and action window. Turn on clipboard copying below to copy each screenshot."),
         new(PostCaptureAction.ShowActionsWindow,
             "Show capture actions",
             "Opens the actions window with Open, Edit, Copy, Share, AI, and export."),

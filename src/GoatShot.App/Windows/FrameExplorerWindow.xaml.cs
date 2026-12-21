@@ -817,7 +817,12 @@ public partial class FrameExplorerWindow : Window
             IntegrityStatusText.ToolTip = $"Checked {DateTime.Now:t}. {string.Join(" ", result.Issues)}";
             try
             {
-                await _workspaceStore.UpdateItemAsync(_item);
+                var applied = await _workspaceStore.UpdateItemsAsync([_item], insertMissing: false);
+                if (applied.Count == 0)
+                {
+                    IntegrityStatusText.Text += " · no longer in library";
+                    return new ReceiptVerificationCheck(result, "The original is no longer in the library.");
+                }
                 return new ReceiptVerificationCheck(result, null);
             }
             catch (Exception ex)

@@ -409,7 +409,9 @@ public sealed class WorkspaceStore
     {
         return await Task.Run(() =>
         {
-            var id = FileNameTemplateService.Render(_settings.FileNameTemplate, captured, NextCounter());
+            var template = _settings.FileNameTemplate;
+            var needsCounter = string.IsNullOrWhiteSpace(template) || template.Contains("{counter}", StringComparison.OrdinalIgnoreCase);
+            var id = FileNameTemplateService.Render(template, captured, needsCounter ? NextCounter() : 0);
             var root = privateCapture ? _paths.TempRoot : _paths.ImagesRoot;
             Directory.CreateDirectory(root);
 
@@ -520,18 +522,29 @@ public sealed class WorkspaceStore
                 var existingItems = LoadCore();
                 foreach (var item in items)
                 {
+                    if (item.IsPrivate)
+                    {
+                        continue;
+                    }
+
                     var index = existingItems.FindIndex(existing =>
                         existing.Id.Equals(item.Id, StringComparison.OrdinalIgnoreCase) ||
                         existing.FilePath.Equals(item.FilePath, StringComparison.OrdinalIgnoreCase));
+
+                    if (index >= 0 && !insertMissing &&
+                        (!existingItems[index].Id.Equals(item.Id, StringComparison.OrdinalIgnoreCase) ||
+                         !existingItems[index].FilePath.Equals(item.FilePath, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        // A stale operation must not replace a newer import at the same path.
+                        continue;
+                    }
 
                     if (index >= 0)
                     {
                         if (ocrOnly)
                         {
                             var current = existingItems[index];
-                            if (current.IsPrivate || current.OcrRecognizedAt is not null ||
-                                !current.Id.Equals(item.Id, StringComparison.OrdinalIgnoreCase) ||
-                                !current.FilePath.Equals(item.FilePath, StringComparison.OrdinalIgnoreCase))
+                            if (current.IsPrivate || current.OcrRecognizedAt is not null)
                             {
                                 continue;
                             }
@@ -630,26 +643,123 @@ public sealed class WorkspaceStore
         return derivative;
     }
 
-    public async Task DeleteItemAsync(CaptureItem item, bool deleteFile)
+    public async Task DeleteItemAsync(CaptureItem item, bool deleteFile, bool recycle = false)
     {
         await Task.Run(() =>
         {
+            if (item.IsPrivate)
+            {
+                if (deleteFile)
+                {
+                    File.Delete(item.FilePath);
+                }
+                return;
+            }
+
             lock (_gate)
             {
                 var items = LoadCore();
+                // Check that the index can be read before deleting. A locked file must
+                // leave its entry and search results in place so the user can retry.
+                var current = items.FirstOrDefault(existing =>
+                    existing.Id.Equals(item.Id, StringComparison.OrdinalIgnoreCase) &&
+                    existing.FilePath.Equals(item.FilePath, StringComparison.OrdinalIgnoreCase));
+                if (current is null || current.Kind != item.Kind)
+                {
+                    throw new IOException("The capture was removed or replaced. Refresh the library before retrying.");
+                }
+
+                if (deleteFile)
+                {
+                    DeleteCaptureFile(current, recycle);
+                }
+
                 items.RemoveAll(existing =>
                     existing.Id.Equals(item.Id, StringComparison.OrdinalIgnoreCase) ||
                     existing.FilePath.Equals(item.FilePath, StringComparison.OrdinalIgnoreCase));
 
+                // Mark derivatives on the current records, not the pre-confirmation
+                // snapshot. Commit the entire change in one workspace rewrite.
+                var derivatives = current.Kind == CaptureKind.ReplayReceipt && !string.IsNullOrWhiteSpace(current.ReceiptId)
+                    ? items.Where(candidate => candidate.SourceReceiptId?.Equals(current.ReceiptId, StringComparison.OrdinalIgnoreCase) == true).ToArray()
+                    : [];
+                foreach (var derivative in derivatives)
+                {
+                    derivative.SourceAvailable = false;
+                }
+
                 SaveCore(items);
                 _metadataIndex?.Delete(item);
-            }
-
-            if (deleteFile && File.Exists(item.FilePath))
-            {
-                File.Delete(item.FilePath);
+                _metadataIndex?.UpsertBatch(derivatives);
             }
         });
+    }
+
+    private void DeleteCaptureFile(CaptureItem item, bool recycle)
+    {
+        if (item.Kind == CaptureKind.ReplayReceipt)
+        {
+            var receiptRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(_paths.ReceiptsRoot));
+            var package = Path.TrimEndingDirectorySeparator(Path.GetFullPath(item.FilePath));
+            if (!package.StartsWith(receiptRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new IOException("The package is outside the managed Receipts library.");
+            }
+
+            if (File.Exists(package))
+            {
+                throw new IOException("A file has replaced the receipt folder. Refresh the library before retrying.");
+            }
+
+            if (recycle)
+            {
+                RecycleOrThrow(package);
+            }
+            else if (Directory.Exists(package))
+            {
+                Directory.Delete(package, recursive: true);
+            }
+            return;
+        }
+
+        // The shell accepts directories too. Never recycle a folder that has
+        // taken the place of an indexed image or video.
+        if (Directory.Exists(item.FilePath))
+        {
+            throw new IOException("A folder has replaced the capture. Refresh the library before retrying.");
+        }
+
+        if (recycle)
+        {
+            RecycleOrThrow(item.FilePath);
+        }
+        else
+        {
+            File.Delete(item.FilePath);
+        }
+
+        // Only clean up a thumbnail generated by this store. Imported metadata
+        // can point at an unrelated image or at the original itself.
+        var thumbnail = GetThumbnailPath(item.FilePath);
+        if (thumbnail.Equals(item.ThumbnailPath, StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                File.Delete(thumbnail);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                StartupTrace.Write($"Could not remove cached capture thumbnail: {ex.Message}");
+            }
+        }
+    }
+
+    private static void RecycleOrThrow(string path)
+    {
+        if (!FileRecycler.TryRecycle(path, out var error))
+        {
+            throw new IOException(error);
+        }
     }
 
     private CaptureItem BuildItem(
@@ -668,21 +778,15 @@ public sealed class WorkspaceStore
 
         try
         {
-            if (decodedImage is not null)
-            {
-                width = decodedImage.Width;
-                height = decodedImage.Height;
-                thumbnailPath = CreateThumbnail(path, decodedImage);
-            }
-            else
-            {
-                using var image = Image.FromFile(path);
-                width = image.Width;
-                height = image.Height;
-                thumbnailPath = CreateThumbnail(path, image);
-            }
+            using var imported = decodedImage is null ? Image.FromFile(path) : null;
+            var image = decodedImage ?? imported!;
+            width = image.Width;
+            height = image.Height;
+            // The gallery can decode the temporary PNG directly. Never leave a
+            // second copy of a private screenshot in the persistent thumbnail cache.
+            thumbnailPath = privateCapture ? path : CreateThumbnail(path, image);
         }
-        catch
+        catch when (!privateCapture)
         {
             thumbnailPath = TryCreateVideoThumbnail(path, out width, out height)
                 ? GetThumbnailPath(path)

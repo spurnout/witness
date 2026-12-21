@@ -9,6 +9,69 @@ namespace GoatShot.Tests;
 public sealed class WorkspaceMetadataIndexMigrationTests
 {
     [TestMethod]
+    public void LibraryFilters_UseMediaTypeAndFindMatchesBeyondTheFirstSearchPage()
+    {
+        WithTempPaths(paths =>
+        {
+            var index = new WorkspaceMetadataIndex(paths);
+            var items = Enumerable.Range(0, 205).Select(i => new CaptureItem
+            {
+                FilePath = $"capture-{i}.png", OcrText = "meeting", Kind = CaptureKind.Region
+            }).ToList();
+            items.Add(new CaptureItem { FilePath = "replay", Kind = CaptureKind.ReplayReceipt, OcrText = "meeting", CreatedAt = DateTimeOffset.UnixEpoch });
+            items.Add(new CaptureItem { FilePath = "frame.png", Kind = CaptureKind.VideoFrame });
+            items.Add(new CaptureItem { FilePath = "import.MP4", Kind = CaptureKind.Imported });
+            items.Add(new CaptureItem { FilePath = "notes.pdf", Kind = CaptureKind.PrintedDocument });
+            items.Add(new CaptureItem { FilePath = "animated.gif", Kind = CaptureKind.Imported });
+            index.Rebuild(items);
+
+            Assert.AreEqual("replay", CaptureLibrary.Filter(items, "Videos", "meeting", index).Single().FilePath);
+            Assert.AreEqual(206, CaptureLibrary.Filter(items, "Screenshots", "", index).Count);
+            Assert.AreEqual(3, CaptureLibrary.Filter(items, "Videos", "", index).Count);
+            Assert.AreEqual(items.Count, CaptureLibrary.Filter(items, "All", "", index).Count);
+        });
+    }
+
+    [TestMethod]
+    public void Search_QuotesOperatorWordsAndPreservesRankAcrossProjections()
+    {
+        WithTempPaths(paths =>
+        {
+            var index = new WorkspaceMetadataIndex(paths);
+            index.Rebuild(Enumerable.Range(0, 205).Select(i => new CaptureItem
+            {
+                FilePath = $"capture-{i}.png", OcrText = "apples AND oranges OR pears NOT peaches",
+                CreatedAt = DateTimeOffset.UnixEpoch.AddMinutes(i)
+            }));
+
+            var ids = index.SearchIds("AND OR NOT");
+            Assert.AreEqual(200, ids.Count);
+            CollectionAssert.AreEqual(ids.ToArray(), index.Search("AND OR NOT").Select(item => item.Id).ToArray());
+            Assert.AreEqual(205, index.SearchLibraryIds("AND OR NOT").Count);
+            Assert.AreEqual(0, index.SearchIds("!!!").Count);
+        });
+    }
+
+    [TestMethod]
+    public void Rebuild_ReplacesDuplicateIdsAndPathsWithoutIndexingPrivateItems()
+    {
+        WithTempPaths(paths =>
+        {
+            var index = new WorkspaceMetadataIndex(paths);
+            index.Rebuild([
+                new CaptureItem { Id = "one", FilePath = "a.png", OcrText = "obsolete" },
+                new CaptureItem { Id = "one", FilePath = "b.png", OcrText = "outdated" },
+                new CaptureItem { Id = "two", FilePath = "B.png", OcrText = "current" },
+                new CaptureItem { FilePath = "c.png", OcrText = "invisible", IsPrivate = true }
+            ]);
+            Assert.AreEqual(0, index.SearchIds("obsolete").Count);
+            Assert.AreEqual(0, index.SearchIds("outdated").Count);
+            Assert.AreEqual(0, index.SearchIds("invisible").Count);
+            Assert.AreEqual("two", index.SearchIds("current").Single());
+        });
+    }
+
+    [TestMethod]
     public void EnsureCreated_RecreatesFtsWhenSourceUrlColumnMissing()
     {
         WithTempPaths(paths =>

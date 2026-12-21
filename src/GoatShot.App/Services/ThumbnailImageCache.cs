@@ -16,7 +16,7 @@ public static class ThumbnailImageCache
     private static readonly LinkedList<(string Key, BitmapSource Image)> Recency = new();
 
     /// <summary>Returns the image, or null when the file is missing or cannot be decoded.</summary>
-    public static BitmapSource? TryLoad(string? path, int decodePixelWidth)
+    public static BitmapSource? TryLoad(string? path, int decodePixelWidth, bool cache = true)
     {
         if (string.IsNullOrWhiteSpace(path))
         {
@@ -40,7 +40,7 @@ public static class ThumbnailImageCache
         var key = $"{info.FullName}|{decodePixelWidth}|{info.LastWriteTimeUtc.Ticks}|{info.Length}";
         lock (Gate)
         {
-            if (Entries.TryGetValue(key, out var hit))
+            if (cache && Entries.TryGetValue(key, out var hit))
             {
                 Recency.Remove(hit);
                 Recency.AddFirst(hit);
@@ -61,10 +61,15 @@ public static class ThumbnailImageCache
             bitmap.Freeze();
             image = bitmap;
         }
-        catch (Exception ex) when (CaptureFeedbackPolicy.IsRecoverableClipboardCopyFailure(ex))
+        catch (Exception ex) when (CaptureFeedbackPolicy.IsRecoverableClipboardCopyFailure(ex) || ex is ArgumentException)
         {
             // A stale or damaged thumbnail must not prevent capture feedback or history access.
             return null;
+        }
+
+        if (!cache)
+        {
+            return image;
         }
 
         lock (Gate)

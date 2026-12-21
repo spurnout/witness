@@ -43,8 +43,7 @@ public static class CaptureGalleryModels
             : captures.Where(item => !item.IsPrivate).OrderByDescending(item => item.CreatedAt);
 
         return history.Prepend(latest)
-            .Where(item => Path.GetExtension(item.FilePath).ToLowerInvariant()
-                is ".png" or ".jpg" or ".jpeg" or ".bmp" or ".gif" or ".webp")
+            .Where(item => CaptureLibrary.IsImageFile(item.FilePath))
             .DistinctBy(item => item.Id, StringComparer.OrdinalIgnoreCase);
     }
 }

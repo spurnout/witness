@@ -7,19 +7,20 @@ public static class CaptureTaskWindowModels
     public static CaptureTaskViewModel Build(CaptureItem item, AppSettings settings)
     {
         var fileExists = File.Exists(item.FilePath);
-        var isImage = IsImageFile(item.FilePath);
-        var canAi = settings.AiEnabled && isImage && !IsAiDenied(settings, item);
+        var isImage = CaptureLibrary.IsImageFile(item.FilePath);
+        const string missingFile = "Local file is missing.";
+        var aiDisabledReason = fileExists ? AiDisabledReason(settings, item, isImage) : missingFile;
         var actions = new List<CaptureTaskActionViewModel>
         {
-            Action(CaptureTaskActionKind.OpenFile, "Open", "Open the saved capture with the default Windows app.", fileExists, MissingFileReason(item)),
-            Action(CaptureTaskActionKind.OpenEditor, "Edit", "Open annotation, redaction, crop, and export tools.", isImage && fileExists, isImage ? MissingFileReason(item) : "Editor supports image captures."),
-            Action(CaptureTaskActionKind.Copy, isImage ? "Copy image" : "Copy file", isImage ? "Copy bitmap pixels to the clipboard." : "Copy the file to the clipboard.", fileExists, MissingFileReason(item)),
-            Action(CaptureTaskActionKind.Share, "Share", $"Share with the current default destination: {settings.DefaultShareDestination}.", fileExists, MissingFileReason(item)),
-            Action(CaptureTaskActionKind.AiExplain, "AI", "Explain the screenshot using the configured Gemini provider.", canAi, AiDisabledReason(settings, item, isImage, fileExists)),
-            Action(CaptureTaskActionKind.ExportDocument, "Document", "Export a local Markdown bug-report packet.", fileExists, MissingFileReason(item)),
+            Action(CaptureTaskActionKind.OpenFile, "Open", "Open the saved capture with the default Windows app.", fileExists, missingFile),
+            Action(CaptureTaskActionKind.OpenEditor, "Edit", "Open annotation, redaction, crop, and export tools.", isImage && fileExists, isImage ? missingFile : "Editor supports image captures."),
+            Action(CaptureTaskActionKind.Copy, isImage ? "Copy image" : "Copy file", isImage ? "Copy bitmap pixels to the clipboard." : "Copy the file to the clipboard.", fileExists, missingFile),
+            Action(CaptureTaskActionKind.Share, "Share", $"Share with the current default destination: {settings.DefaultShareDestination}.", fileExists, missingFile),
+            Action(CaptureTaskActionKind.AiExplain, "Explain with AI", "Explain the screenshot using the configured Gemini provider.", aiDisabledReason.Length == 0, aiDisabledReason),
+            Action(CaptureTaskActionKind.ExportDocument, "Export bug report", "Export a local Markdown bug-report packet.", fileExists, missingFile),
             Action(CaptureTaskActionKind.DryRunScript, "Dry-run script", "Preview the custom script command without starting a process.", !string.IsNullOrWhiteSpace(settings.CustomScriptCommand), "Custom script command is not configured."),
             Action(CaptureTaskActionKind.DryRunWebhook, "Dry-run webhook", "Preview the custom webhook upload without sending HTTP.", !string.IsNullOrWhiteSpace(settings.CustomWebhookUrl), "Custom webhook URL is not configured."),
-            Action(CaptureTaskActionKind.DeleteLocalFile, "Delete local", "Delete the local capture after an explicit confirmation.", fileExists, MissingFileReason(item))
+            Action(CaptureTaskActionKind.DeleteLocalFile, "Delete local file…", "Delete the local capture after an explicit confirmation.", fileExists, missingFile)
         };
 
         return new CaptureTaskViewModel(
@@ -27,7 +28,7 @@ public static class CaptureTaskWindowModels
             item.FileName,
             item.FilePath,
             item.Kind.ToString(),
-            FormatBytes(item.Bytes),
+            item.BytesLabel,
             PrivacySummary(item),
             actions);
     }
@@ -42,11 +43,6 @@ public static class CaptureTaskWindowModels
         return new CaptureTaskActionViewModel(kind, title, description, enabled, enabled ? string.Empty : disabledReason);
     }
 
-    private static bool IsImageFile(string path)
-    {
-        return Path.GetExtension(path).ToLowerInvariant() is ".png" or ".jpg" or ".jpeg" or ".bmp" or ".gif" or ".webp";
-    }
-
     private static bool IsAiDenied(AppSettings settings, CaptureItem item)
     {
         return !string.IsNullOrWhiteSpace(item.SourceApp) &&
@@ -54,13 +50,8 @@ public static class CaptureTaskWindowModels
                 item.SourceApp.Contains(process, StringComparison.OrdinalIgnoreCase));
     }
 
-    private static string AiDisabledReason(AppSettings settings, CaptureItem item, bool isImage, bool fileExists)
+    private static string AiDisabledReason(AppSettings settings, CaptureItem item, bool isImage)
     {
-        if (!fileExists)
-        {
-            return MissingFileReason(item);
-        }
-
         if (!isImage)
         {
             return "AI explanation currently supports image captures.";
@@ -102,18 +93,6 @@ public static class CaptureTaskWindowModels
             parts.Add("window title stored");
         }
 
-        return parts.Count == 0 ? "No stored privacy markers." : string.Join("; ", parts);
-    }
-
-    private static string MissingFileReason(CaptureItem item)
-    {
-        return File.Exists(item.FilePath) ? string.Empty : "Local file is missing.";
-    }
-
-    private static string FormatBytes(long bytes)
-    {
-        return bytes < 1024 * 1024
-            ? $"{bytes / 1024d:0.#} KB"
-            : $"{bytes / 1024d / 1024d:0.##} MB";
+        return parts.Count == 0 ? "No stored privacy markers." : string.Join(" · ", parts);
     }
 }

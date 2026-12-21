@@ -498,9 +498,8 @@ public sealed class AutomationService
         item.Notes = MergeNote(item.Notes, $"Sensitive scan: {scan.Summary}");
         if (!item.IsPrivate)
         {
-            // Private captures must never be written into workspace-index.json; the manual OCR
-            // path already guards this and the SQLite Upsert refuses private items on its own.
-            await _workspaceStore.UpdateItemAsync(item);
+            // A capture may have been deleted or reimported while OCR was running.
+            await _workspaceStore.UpdateItemsAsync([item], insertMissing: false);
         }
         PublishStatus(result.Message);
 

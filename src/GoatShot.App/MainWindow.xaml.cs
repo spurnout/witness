@@ -18,6 +18,7 @@ public partial class MainWindow : Window
 {
     private readonly AppServices _services;
     private readonly BulkObservableCollection<CaptureItem> _captures = new();
+    private readonly DispatcherTimer _searchTimer = new() { Interval = TimeSpan.FromMilliseconds(160) };
     private readonly ObservableCollection<UploadQueueItem> _uploadQueueItems = new();
     private List<CaptureItem> _allCaptures = new();
     private string _libraryFilter = "All";
@@ -31,7 +32,6 @@ public partial class MainWindow : Window
     private CaptureGalleryWindow? _captureGalleryWindow;
     private readonly List<CaptureTaskWindow> _captureTaskWindows = new();
     private bool _rebuildingCaptureList;
-    private DispatcherTimer? _searchDebounceTimer;
     private int _previewLoadVersion;
     private string? _previewKey;
     private CaptureItem? _pendingPreviewItem;
@@ -60,6 +60,8 @@ public partial class MainWindow : Window
         ReplayStateButton.ToolTip = $"Replay keeps only a bounded local rolling buffer until you save it.{DescribeHotkey(HotkeyAction.ToggleReplay, " Arm/pause: {0}")}";
         WpfAccessibilityNameHelper.ApplyGeneratedNames(this);
         CaptureList.ItemsSource = _captures;
+        _searchTimer.Tick += (_, _) => ApplyFilter(refreshSummary: false);
+        Closed += (_, _) => _searchTimer.Stop();
         QueueList.ItemsSource = _uploadQueueItems;
         IsVisibleChanged += MainWindow_IsVisibleChanged;
         UpdateWorkspaceLayout();
@@ -130,7 +132,7 @@ public partial class MainWindow : Window
         var instantCapture = _services.Hotkeys.IsRegistered(HotkeyAction.AllInOneCapture)
             ? _services.Hotkeys.DisplayGesture(HotkeyAction.AllInOneCapture)
             : string.Empty;
-        EmptyStateHotkeyRun.Text = instantCapture.Length == 0 ? "the Screen button" : instantCapture;
+        EmptyStateHotkeyRun.Text = instantCapture.Length == 0 ? "Region" : instantCapture;
         InstantCaptureHintText.Text = instantCapture.Length == 0
             ? "Set an instant capture shortcut in Settings"
             : $"{instantCapture} = instant region capture";
@@ -545,47 +547,65 @@ public partial class MainWindow : Window
     private void LoadCaptures()
     {
         _allCaptures = _services.WorkspaceStore.Load()
-            .Where(item => File.Exists(item.FilePath) || Directory.Exists(item.FilePath))
+            .Where(item => !item.IsPrivate && (File.Exists(item.FilePath) || Directory.Exists(item.FilePath)))
             .ToList();
         ApplyFilter();
     }
 
-    private void ApplyFilter()
+    private void ApplyFilter(CaptureItem? preferred = null, bool refreshSummary = true)
     {
-        var selectedId = (CaptureList?.SelectedItem as CaptureItem)?.Id;
-        var query = SearchBox?.Text?.Trim() ?? string.Empty;
-        IEnumerable<CaptureItem> filtered = string.IsNullOrWhiteSpace(query)
-            ? _allCaptures
-            : FilterCaptures(query);
-
-        // One Reset notification instead of a Clear plus an Add per capture. Selection events
-        // raised by the swap are ignored; the selection is restored just below.
-        _rebuildingCaptureList = true;
-        try
+        _searchTimer.Stop();
+        var query = SearchBox.Text.Trim();
+        var next = CaptureLibrary.Filter(_allCaptures, _libraryFilter, query, _services.WorkspaceIndex);
+        if (refreshSummary)
         {
-            _captures.ReplaceAll(filtered.Where(MatchesLibraryFilter));
-        }
-        finally
-        {
-            _rebuildingCaptureList = false;
+            RefreshWorkspaceSummary();
         }
 
-        EmptyState.Visibility = _captures.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        RefreshWorkspaceSummary();
+        if (!_captures.SequenceEqual(next))
+        {
+            var selected = CaptureList.SelectedItems.OfType<CaptureItem>().Select(item => item.Id)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            _rebuildingCaptureList = true;
+            try
+            {
+                // One reset, instead of a collection change and layout pass for every result.
+                _captures.ReplaceAll(next);
+                if (preferred is not null && next.Contains(preferred))
+                {
+                    CaptureList.SelectedItem = preferred;
+                }
+                else
+                {
+                    foreach (var item in next.Where(item => selected.Contains(item.Id)))
+                    {
+                        CaptureList.SelectedItems.Add(item);
+                    }
+                }
 
-        if (CaptureList is null)
-        {
-            return;
+                if (CaptureList.SelectedIndex < 0 && next.Count > 0)
+                {
+                    CaptureList.SelectedIndex = 0;
+                }
+            }
+            finally
+            {
+                _rebuildingCaptureList = false;
+            }
+            if (CaptureList.SelectedItem is CaptureItem anchor)
+            {
+                CaptureList.ScrollIntoView(anchor);
+            }
         }
 
-        if (_captures.Count > 0)
-        {
-            CaptureList.SelectedItem = _captures.FirstOrDefault(item => item.Id == selectedId) ?? _captures[0];
-        }
-        else
-        {
-            ShowNoSelection();
-        }
+        RefreshRecentLabel();
+        RefreshSelection();
+    }
+
+    private void RefreshRecentLabel()
+    {
+        var filtered = !string.IsNullOrWhiteSpace(SearchBox.Text) || _libraryFilter != "All";
+        RecentLabel.Text = filtered ? $"RESULTS  ·  {_captures.Count:N0}" : $"RECENT  ·  {_captures.Count:N0}";
     }
 
     /// <summary>
@@ -601,54 +621,45 @@ public partial class MainWindow : Window
         _allCaptures.Insert(0, item);
         if (replaced > 0 || !string.IsNullOrWhiteSpace(SearchBox?.Text))
         {
-            ApplyFilter();
-        }
-        else
-        {
-            if (MatchesLibraryFilter(item))
-            {
-                _captures.Insert(0, item);
-                EmptyState.Visibility = Visibility.Collapsed;
-            }
-
-            RefreshWorkspaceSummary(refreshProviders: false);
+            ApplyFilter(item);
+            return;
         }
 
-        if (_captures.Contains(item))
+        if (CaptureLibrary.MatchesCategory(item, _libraryFilter))
         {
+            _captures.Insert(0, item);
             CaptureList.SelectedItem = item;
+            CaptureList.ScrollIntoView(item);
         }
+
+        RefreshRecentLabel();
+        RefreshWorkspaceSummary(refreshProviders: false);
     }
 
-    private bool MatchesLibraryFilter(CaptureItem item) => _libraryFilter switch
+    private void RefreshEmptyState()
     {
-        "Screenshots" => !IsVideoCapture(item),
-        "Videos" => IsVideoCapture(item),
-        _ => true
-    };
+        var hasItems = _captures.Count > 0;
+        var filtered = !string.IsNullOrWhiteSpace(SearchBox.Text) || _libraryFilter != "All";
+        var hasSelection = CaptureList.SelectedItem is CaptureItem;
+        Filmstrip.Visibility = hasItems ? Visibility.Visible : Visibility.Collapsed;
+        SelectionPanel.Visibility = hasItems ? Visibility.Visible : Visibility.Collapsed;
+        EditToolsPanel.Visibility = EditorToolbarActions.IsEnabled ? Visibility.Visible : Visibility.Collapsed;
+        EmptyState.Visibility = hasSelection ? Visibility.Collapsed : Visibility.Visible;
+        if (hasSelection)
+        {
+            return;
+        }
 
-    private static bool IsVideoCapture(CaptureItem item)
-    {
-        return item.Kind is CaptureKind.RecordingGif
-            or CaptureKind.RecordingMp4
-            or CaptureKind.VideoFrame
-            or CaptureKind.TrimmedVideo
-            or CaptureKind.MutedVideo
-            or CaptureKind.VolumeAdjustedVideo
-            or CaptureKind.DenoisedVideo
-            or CaptureKind.SpeedAdjustedVideo
-            or CaptureKind.CroppedVideo
-            or CaptureKind.ResizedVideo
-            or CaptureKind.CutVideo
-            or CaptureKind.MergedVideo
-            or CaptureKind.CompositeVideo
-            or CaptureKind.ForegroundMaskVideo
-            or CaptureKind.PersonSegmentationMaskVideo
-            or CaptureKind.BackgroundProcessedVideo
-            or CaptureKind.IntroOutroVideo
-            or CaptureKind.SubtitledVideo
-            or CaptureKind.ConvertedVideo
-            or CaptureKind.AndroidRecording;
+        var noMatches = !hasItems && filtered;
+        EmptyTitle.Text = hasItems ? "Select a capture" : noMatches ? "No matching captures" : "Your library is empty";
+        EmptyIcon.Text = noMatches ? "\uE721" : "\uE722";
+        EmptyGuidance.Visibility = hasItems || noMatches ? Visibility.Collapsed : Visibility.Visible;
+        EmptyDescription.Visibility = hasItems || noMatches ? Visibility.Visible : Visibility.Collapsed;
+        EmptyDescription.Text = hasItems
+            ? "Choose a thumbnail below to see a preview."
+            : "Try a different search or show all captures.";
+        ResetFiltersButton.Visibility = noMatches ? Visibility.Visible : Visibility.Collapsed;
+        StartCaptureButton.Visibility = hasItems || noMatches ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private void RefreshWorkspaceSummary(bool refreshProviders = true)
@@ -658,8 +669,8 @@ public partial class MainWindow : Window
             return;
         }
 
-        var videoCount = _allCaptures.Count(IsVideoCapture);
-        var screenshotCount = _allCaptures.Count - videoCount;
+        var videoCount = _allCaptures.Count(CaptureLibrary.IsVideo);
+        var screenshotCount = _allCaptures.Count(CaptureLibrary.IsScreenshot);
         AllCountText.Text = _allCaptures.Count.ToString(CultureInfo.InvariantCulture);
         ScreenshotCountText.Text = screenshotCount.ToString(CultureInfo.InvariantCulture);
         VideoCountText.Text = videoCount.ToString(CultureInfo.InvariantCulture);
@@ -703,28 +714,6 @@ public partial class MainWindow : Window
             "Roadmap" => "unavailable",
             _ => "not set up"
         };
-    }
-
-    private IReadOnlyList<CaptureItem> FilterCaptures(string query)
-    {
-        var byId = _allCaptures.ToDictionary(item => item.Id, StringComparer.OrdinalIgnoreCase);
-        var indexed = _services.WorkspaceIndex.SearchIds(query)
-            .Where(byId.ContainsKey)
-            .Select(id => byId[id])
-            .ToList();
-
-        if (indexed.Count > 0)
-        {
-            return indexed;
-        }
-
-        return _allCaptures.Where(item =>
-                item.FileName.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                item.Kind.ToString().Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                (item.HotkeyProfile?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false) ||
-                (item.Notes?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false) ||
-                (item.OcrText?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false))
-            .ToList();
     }
 
     private Task<CaptureItem?> CaptureRegionAsync(string? hotkeyProfile = null) =>
@@ -846,7 +835,7 @@ public partial class MainWindow : Window
         }
 
         var status = item.IsPrivate
-            ? $"Private capture saved temporarily and kept out of the library: {item.FileName}"
+            ? "Private screenshot saved outside the library."
             : $"Captured {item.Kind}: {item.FileName}";
         if (_services.Settings.AutoCopyImageAfterCapture && !copiedToClipboard)
         {
@@ -1637,9 +1626,14 @@ public partial class MainWindow : Window
     private async void OcrRegionCommand()
     {
         var wasVisible = IsVisible;
+        var hadGallery = _captureGalleryWindow is not null;
+        _captureGalleryWindow?.Close();
         if (wasVisible)
         {
             Hide();
+        }
+        if (wasVisible || hadGallery)
+        {
             await Task.Delay(120);
         }
 
@@ -1871,7 +1865,7 @@ public partial class MainWindow : Window
 
     private void CaptureList_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
-        if (e.Key == System.Windows.Input.Key.Delete && CaptureList.SelectedItems.Count > 0)
+        if (e.Key == System.Windows.Input.Key.Delete && DeleteCaptureButton.IsEnabled && CaptureList.SelectedItems.Count > 0)
         {
             e.Handled = true;
             DeleteSelected_Click(sender, e);
@@ -2081,16 +2075,11 @@ public partial class MainWindow : Window
             item.Notes,
             AiAnalysisNotePrefix,
             $"{AiAnalysisNotePrefix} {DateTimeOffset.Now.LocalDateTime:g}{Environment.NewLine}{redacted}");
-        if (!item.IsPrivate)
-        {
-            await _services.WorkspaceStore.UpdateItemAsync(item);
-        }
-
+        var saved = !item.IsPrivate && await SaveExistingCaptureAsync(item);
         ClipboardInterop.SetText(redacted);
-        ApplyFilter();
-        CaptureList.SelectedItem = item;
-        UpdateCaptureDetails(item);
-        SetStatus("Gemini explanation saved to notes and copied to clipboard.");
+        SetStatus(saved
+            ? "Gemini explanation saved to notes and copied to clipboard."
+            : "Gemini explanation copied to clipboard. No library entry was saved.");
         await _services.Automation.ProcessAiActionCompletedAsync(item);
     }
 
@@ -2615,11 +2604,7 @@ public partial class MainWindow : Window
             _allCaptures.Insert(0, item);
         }
 
-        ApplyFilter();
-        if (result.Items.Count > 0)
-        {
-            CaptureList.SelectedItem = result.Items[0];
-        }
+        ApplyFilter(result.Items.FirstOrDefault());
 
         if (result.OutputPaths.Count > 0)
         {
@@ -2686,8 +2671,7 @@ public partial class MainWindow : Window
                 _allCaptures.Insert(0, item);
             }
 
-            ApplyFilter();
-            CaptureList.SelectedItem = result.Items[0];
+            ApplyFilter(result.Items[0]);
             SetStatus(result.Message);
         }
         catch (Exception ex)
@@ -2724,11 +2708,10 @@ public partial class MainWindow : Window
         item.OcrText = dialog.ResponseText;
         var scan = SensitiveTextDetector.Scan(item.OcrText);
         item.Notes = MergeSensitiveScanNote(item.Notes, $"{SensitiveScanNotePrefix} {scan.Summary}");
-        await _services.WorkspaceStore.UpdateItemAsync(item);
-
-        ApplyFilter();
-        CaptureList.SelectedItem = item;
-        UpdateCaptureDetails(item);
+        if (!await SaveExistingCaptureAsync(item))
+        {
+            return;
+        }
 
         if (scan.Findings.Count > 0)
         {
@@ -2738,6 +2721,31 @@ public partial class MainWindow : Window
         }
 
         SetStatus("No sensitive data detected in stored text.");
+    }
+
+    private async Task<bool> SaveExistingCaptureAsync(CaptureItem item)
+    {
+        var applied = await _services.WorkspaceStore.UpdateItemsAsync([item], insertMissing: false);
+        if (applied.Count == 0)
+        {
+            SetStatus("This capture is no longer in the library.");
+            return false;
+        }
+
+        RefreshMetadata(item);
+        return true;
+    }
+
+    private void RefreshMetadata(CaptureItem item)
+    {
+        if (!string.IsNullOrWhiteSpace(SearchBox.Text))
+        {
+            ApplyFilter(refreshSummary: false);
+        }
+        else if (ReferenceEquals(CaptureList.SelectedItem, item))
+        {
+            UpdateCaptureDetails(item);
+        }
     }
 
     private async Task<bool> RecognizeAndStoreOcrAsync(CaptureItem item, bool copyText)
@@ -2758,14 +2766,11 @@ public partial class MainWindow : Window
 
         var scan = SensitiveTextDetector.Scan(item.OcrText);
         item.Notes = MergeSensitiveScanNote(item.Notes, $"{SensitiveScanNotePrefix} {scan.Summary}");
-        if (!item.IsPrivate)
+        if (!item.IsPrivate && !await SaveExistingCaptureAsync(item))
         {
-            await _services.WorkspaceStore.UpdateItemAsync(item);
+            return false;
         }
 
-        ApplyFilter();
-        CaptureList.SelectedItem = item;
-        UpdateCaptureDetails(item);
         await _services.Automation.ProcessOcrCompletedAsync(item);
 
         if (!copyText || string.IsNullOrWhiteSpace(result.Text))
@@ -2929,38 +2934,81 @@ public partial class MainWindow : Window
         SetStatus(updated is null ? $"Queue item not found: {item.Id}" : $"{updated.FileName}: {updated.LastMessage}");
     }
 
-    private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
+    private void Workspace_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
-        if (SearchPlaceholderText is not null)
+        if (CommandPaletteOverlay.Visibility == Visibility.Visible)
         {
-            SearchPlaceholderText.Visibility = string.IsNullOrWhiteSpace(SearchBox.Text)
-                ? Visibility.Visible
-                : Visibility.Collapsed;
+            return;
         }
 
+        var modifiers = System.Windows.Input.Keyboard.Modifiers;
+        if ((e.Key == System.Windows.Input.Key.F && modifiers == System.Windows.Input.ModifierKeys.Control) ||
+            (e.Key == System.Windows.Input.Key.OemQuestion && modifiers == System.Windows.Input.ModifierKeys.None &&
+             e.OriginalSource is not System.Windows.Controls.Primitives.TextBoxBase))
+        {
+            SearchBox.Focus();
+            SearchBox.SelectAll();
+            e.Handled = true;
+        }
+        else if (e.Key == System.Windows.Input.Key.Escape && SearchBox.IsKeyboardFocusWithin)
+        {
+            if (SearchBox.Text.Length > 0)
+            {
+                SearchBox.Clear();
+            }
+            else
+            {
+                CaptureList.Focus();
+            }
+            e.Handled = true;
+        }
+    }
+
+    private void ClearSearch_Click(object sender, RoutedEventArgs e)
+    {
+        SearchBox.Clear();
+        SearchBox.Focus();
+    }
+
+    private void ResetFilters_Click(object sender, RoutedEventArgs e)
+    {
+        _rebuildingCaptureList = true;
+        try
+        {
+            SearchBox.Clear();
+            AllCapturesNavButton.IsChecked = true;
+        }
+        finally
+        {
+            _rebuildingCaptureList = false;
+        }
+        ApplyFilter(refreshSummary: false);
+        SearchBox.Focus();
+    }
+
+    private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
         if (!IsInitialized)
         {
             return;
         }
 
-        _searchDebounceTimer?.Stop();
-        if (string.IsNullOrWhiteSpace(SearchBox.Text))
+        var empty = SearchBox.Text.Length == 0;
+        SearchPlaceholderText.Visibility = SearchShortcut.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+        ClearSearchButton.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
+        _searchTimer.Stop();
+        if (_rebuildingCaptureList)
         {
-            ApplyFilter();
             return;
         }
-
-        // Each search rebuilds the list and queries the index, so wait for a pause in typing.
-        _searchDebounceTimer ??= new DispatcherTimer(
-            TimeSpan.FromMilliseconds(180),
-            DispatcherPriority.Input,
-            (_, _) =>
-            {
-                _searchDebounceTimer?.Stop();
-                ApplyFilter();
-            },
-            Dispatcher);
-        _searchDebounceTimer.Start();
+        if (empty)
+        {
+            ApplyFilter(refreshSummary: false);
+        }
+        else
+        {
+            _searchTimer.Start();
+        }
     }
 
     private void LibraryFilter_Checked(object sender, RoutedEventArgs e)
@@ -2971,7 +3019,10 @@ public partial class MainWindow : Window
         }
 
         _libraryFilter = filter;
-        ApplyFilter();
+        if (!_rebuildingCaptureList)
+        {
+            ApplyFilter(refreshSummary: false);
+        }
     }
 
     private async Task RefreshUploadQueueAsync()
@@ -2988,18 +3039,23 @@ public partial class MainWindow : Window
 
     private void CaptureList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_rebuildingCaptureList)
+        if (!_rebuildingCaptureList)
         {
-            return;
+            RefreshSelection();
         }
+    }
 
+    private void RefreshSelection()
+    {
         if (CaptureList.SelectedItem is not CaptureItem item)
         {
             ShowNoSelection();
-            return;
         }
-
-        UpdateCaptureDetails(item);
+        else
+        {
+            UpdateCaptureDetails(item);
+        }
+        RefreshEmptyState();
     }
 
     private void ShowNoSelection()
@@ -3011,7 +3067,7 @@ public partial class MainWindow : Window
         ClearPreviewTextOverlay();
         _previewLiveTextEnabled = false;
         DetailsText.Text = "No capture selected.";
-        PreviewHint.Text = "Select a capture";
+        PreviewHint.Text = string.Empty;
         SelectedFileNameText.Text = "No capture selected";
         SelectedCreatedText.Text = "—";
         SelectedBytesText.Text = "—";
@@ -3102,18 +3158,23 @@ public partial class MainWindow : Window
 
         if (CompareButton is not null)
         {
-            // Compare is the one selection action that needs exactly two image captures, so it
-            // reads the live multi-selection instead of the single anchor item.
-            CompareButton.IsEnabled = enabled && SelectedImageCaptures().Count == 2;
-            SelectionHelpText.Text = !enabled
-                ? "Select a capture to copy, share, or edit."
-                : item?.Kind == CaptureKind.ReplayReceipt
-                    ? "Open Frame Explorer to inspect and export this receipt."
-                    : CompareButton.IsEnabled
-                        ? "Two screenshots selected · Compare is ready."
-                        : hasLocalImage
-                            ? "Ctrl+click a second screenshot to compare."
-                            : "Comparison requires two screenshots. Select screenshots from Recent.";
+            var count = CaptureList.SelectedItems.Count;
+            CompareButton.IsEnabled = enabled && count == 2 && SelectedImageCaptures().Count == 2;
+            var includesReceipt = count > 1 && CaptureList.SelectedItems.OfType<CaptureItem>()
+                .Any(selected => selected.Kind == CaptureKind.ReplayReceipt);
+            DeleteCaptureButton.IsEnabled = enabled && count > 0 && !includesReceipt;
+            DeleteCaptureButton.ToolTip = includesReceipt
+                ? "Select a replay receipt by itself to delete it"
+                : "Move selected captures to the Recycle Bin after confirmation (Delete)";
+            SelectionHelpText.Text = count switch
+            {
+                0 => "Select a capture to copy, share, or edit.",
+                2 when CompareButton.IsEnabled => "Two images selected · Compare is ready.",
+                > 1 => $"{count} captures selected · Select exactly two images to compare.",
+                _ when item?.Kind == CaptureKind.ReplayReceipt => "Open Frame Explorer to inspect and export this receipt.",
+                _ when hasLocalImage => "Ctrl+click a second image to compare.",
+                _ => "Use Ctrl+K for more actions."
+            };
         }
 
         if (PrivacyReviewButton is not null)
@@ -3132,35 +3193,19 @@ public partial class MainWindow : Window
     private async void CompareSelected_Click(object sender, RoutedEventArgs e)
     {
         var selected = SelectedImageCaptures();
-        if (selected.Count != 2)
+        if (CaptureList.SelectedItems.Count != 2 || selected.Count != 2)
         {
             SetStatus("Select exactly two image captures to compare.");
             return;
         }
 
         var ordered = selected.OrderBy(item => item.CreatedAt).ToList();
-        var ranOcr = false;
         foreach (var item in ordered)
         {
-            if (item.OcrWords.Count == 0)
+            if (item.OcrWords.Count == 0 && item.OcrRecognizedAt is null &&
+                !await RecognizeAndStoreOcrAsync(item, copyText: false))
             {
-                if (!await RecognizeAndStoreOcrAsync(item, copyText: false))
-                {
-                    return;
-                }
-
-                ranOcr = true;
-            }
-        }
-
-        if (ranOcr)
-        {
-            // RecognizeAndStoreOcrAsync's ApplyFilter collapses the multi-selection to a single
-            // anchor item; restore both so the compare context survives its own preparation.
-            CaptureList.SelectedItems.Clear();
-            foreach (var item in ordered)
-            {
-                CaptureList.SelectedItems.Add(item);
+                return;
             }
         }
 
@@ -3174,7 +3219,15 @@ public partial class MainWindow : Window
             after.OcrText,
             after.OcrWords,
             pixelDiff);
-        new CompareWindow(before, after, comparison) { Owner = this }.Show();
+        try
+        {
+            new CompareWindow(before, after, comparison) { Owner = this }.Show();
+        }
+        catch (Exception ex) when (CaptureFeedbackPolicy.IsRecoverableClipboardCopyFailure(ex) || ex is ArgumentException)
+        {
+            SetStatus("Could not open both images. Check that the files are still readable.");
+            return;
+        }
         SetStatus($"Compared {before.FileName} with {after.FileName}.");
     }
 
@@ -3220,9 +3273,17 @@ public partial class MainWindow : Window
         }
     }
 
-    private void CopyImageToClipboard(CaptureItem item)
+    private static bool TryCopyImageToClipboard(CaptureItem item)
     {
-        ClipboardInterop.SetImage(ImageInterop.LoadBitmapImage(item.FilePath));
+        try
+        {
+            ClipboardInterop.SetImage(ImageInterop.LoadBitmapImage(item.FilePath));
+            return true;
+        }
+        catch (Exception ex) when (CaptureFeedbackPolicy.IsRecoverableClipboardCopyFailure(ex) || ex is ArgumentException)
+        {
+            return false;
+        }
     }
 
     private async Task ShareSelectedAsync(ShareDestination destination)
@@ -3383,8 +3444,9 @@ public partial class MainWindow : Window
             case CaptureTaskActionKind.Copy:
                 if (IsImageFile(item.FilePath))
                 {
-                    CopyImageToClipboard(item);
-                    SetStatus($"Image copied: {item.FileName}");
+                    SetStatus(TryCopyImageToClipboard(item)
+                        ? $"Image copied: {item.FileName}"
+                        : "Could not copy the image. Check the file and clipboard, then try again.");
                 }
                 else
                 {
@@ -3444,50 +3506,35 @@ public partial class MainWindow : Window
             $"{question}{derivativeWarning}{Environment.NewLine}{Environment.NewLine}{item.FilePath}",
             item.Kind == CaptureKind.ReplayReceipt ? "Delete original receipt" : "Delete local capture",
             MessageBoxButton.YesNo,
-            MessageBoxImage.Warning);
+            MessageBoxImage.Warning,
+            MessageBoxResult.No);
         if (confirm != MessageBoxResult.Yes)
         {
             SetStatus("Delete canceled.");
             return;
         }
 
-        if (item.Kind == CaptureKind.ReplayReceipt && Directory.Exists(item.FilePath))
+        if (await RemoveCaptureAsync(item) is { } error)
         {
-            var receiptRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(_services.Paths.ReceiptsRoot));
-            var packagePath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(item.FilePath));
-            if (!packagePath.StartsWith(receiptRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-            {
-                SetStatus("Receipt deletion was blocked because the package is outside the managed Receipts library.");
-                return;
-            }
-
-            // Remove the owned package first. If Windows refuses, the library entry remains
-            // available for a later retry.
-            if (!FileRecycler.TryRecycle(packagePath, out var recycleError))
-            {
-                SetStatus($"Receipt deletion failed; the original remains indexed: {recycleError}");
-                return;
-            }
-
-            await _services.WorkspaceStore.DeleteItemAsync(item, deleteFile: false);
-            foreach (var derivative in derivatives)
-            {
-                derivative.SourceAvailable = false;
-                await _services.WorkspaceStore.UpdateItemAsync(derivative);
-            }
-
-            RemoveFromLibrary([item]);
-            SetStatus($"Moved the original receipt package to the Recycle Bin. {derivatives.Length} derivative(s) were retained and marked source unavailable.");
+            SetStatus($"Could not complete deletion of {item.FileName}. {error}");
             return;
         }
 
-        var leftOnDisk = await RemoveCaptureAsync(item);
+        if (item.Kind == CaptureKind.ReplayReceipt && !string.IsNullOrWhiteSpace(item.ReceiptId))
+        {
+            foreach (var derivative in _allCaptures.Where(candidate =>
+                candidate.SourceReceiptId?.Equals(item.ReceiptId, StringComparison.OrdinalIgnoreCase) == true))
+            {
+                derivative.SourceAvailable = false;
+            }
+        }
+
         RemoveFromLibrary([item]);
-        SetStatus(leftOnDisk is null
-            ? item.IsPrivate
+        SetStatus(item.Kind == CaptureKind.ReplayReceipt
+            ? $"Moved the original receipt package to the Recycle Bin. {derivatives.Length} derivative(s) were retained and marked source unavailable."
+            : item.IsPrivate
                 ? $"Deleted private capture: {item.FileName}"
-                : $"Moved to the Recycle Bin: {item.FileName}"
-            : $"Removed {item.FileName} from the library, but the file stays on disk: {leftOnDisk}");
+                : $"Moved to the Recycle Bin: {item.FileName}");
     }
 
     private async Task DeleteLocalCapturesWithConfirmationAsync(IReadOnlyList<CaptureItem> items)
@@ -3502,39 +3549,42 @@ public partial class MainWindow : Window
             $"Move {items.Count} captures to the Recycle Bin and remove them from the library?",
             "Delete local captures",
             MessageBoxButton.YesNo,
-            MessageBoxImage.Warning);
+            MessageBoxImage.Warning,
+            MessageBoxResult.No);
         if (confirm != MessageBoxResult.Yes)
         {
             SetStatus("Delete canceled.");
             return;
         }
 
-        var leftOnDisk = 0;
+        var removed = new List<CaptureItem>();
         foreach (var item in items)
         {
-            if (await RemoveCaptureAsync(item) is not null)
+            if (await RemoveCaptureAsync(item) is { } error)
             {
-                leftOnDisk++;
+                RemoveFromLibrary(removed);
+                SetStatus($"Moved {removed.Count} of {items.Count} captures to the Recycle Bin. Stopped at {item.FileName}. {error}");
+                return;
             }
+
+            removed.Add(item);
         }
 
-        RemoveFromLibrary(items);
-        SetStatus(leftOnDisk == 0
-            ? $"Moved {items.Count} captures to the Recycle Bin."
-            : $"Removed {items.Count} captures from the library; {leftOnDisk} file(s) could not be moved to the Recycle Bin and stay on disk.");
+        RemoveFromLibrary(removed);
+        SetStatus($"Moved {removed.Count} captures to the Recycle Bin.");
     }
 
-    /// <summary>
-    /// Takes the capture out of the index first, so an unreadable index never loses a file, then
-    /// moves the file to the Recycle Bin (private captures are deleted outright). Returns why the
-    /// file stayed on disk, or null when it is gone.
-    /// </summary>
     private async Task<string?> RemoveCaptureAsync(CaptureItem item)
     {
-        await _services.WorkspaceStore.DeleteItemAsync(item, deleteFile: item.IsPrivate);
-        return item.IsPrivate || FileRecycler.TryRecycle(item.FilePath, out var error)
-            ? null
-            : error;
+        try
+        {
+            await _services.WorkspaceStore.DeleteItemAsync(item, deleteFile: true, recycle: !item.IsPrivate);
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            return ex.Message;
+        }
     }
 
     private void RemoveFromLibrary(IReadOnlyCollection<CaptureItem> removed)
@@ -3766,23 +3816,29 @@ public partial class MainWindow : Window
                 Path.GetFileName(item.SourceApp).Equals(rule, StringComparison.OrdinalIgnoreCase));
     }
 
-    private static bool IsImageFile(string path)
-    {
-        return Path.GetExtension(path).ToLowerInvariant() is ".png" or ".jpg" or ".jpeg" or ".bmp" or ".gif" or ".webp";
-    }
+    private static bool IsImageFile(string path) => CaptureLibrary.IsImageFile(path);
 
     private static BitmapImage? LoadPreviewImage(CaptureItem item)
     {
-        try
+        // Avoid passing a video or a receipt directory to the image decoder.
+        var paths = IsImageFile(item.FilePath)
+            ? new[] { item.FilePath, item.ThumbnailPath }
+            : new[] { item.ThumbnailPath };
+        foreach (var path in paths)
         {
-            return ImageInterop.LoadBitmapImage(item.FilePath);
+            try
+            {
+                if (File.Exists(path))
+                {
+                    return ImageInterop.LoadBitmapImage(path);
+                }
+            }
+            catch (Exception ex) when (CaptureFeedbackPolicy.IsRecoverableClipboardCopyFailure(ex) || ex is ArgumentException)
+            {
+                // Both the original and thumbnail may have been moved or damaged.
+            }
         }
-        catch
-        {
-            return File.Exists(item.ThumbnailPath)
-                ? ImageInterop.LoadBitmapImage(item.ThumbnailPath)
-                : null;
-        }
+        return null;
     }
 
     /// <summary>
@@ -3840,6 +3896,7 @@ public partial class MainWindow : Window
         }
 
         PreviewImage.Source = image;
+        PreviewHint.Text = image is null ? $"Preview unavailable · {item.FileName}" : item.FileName;
         ConfigurePreviewLiveText(item);
     }
 
@@ -3917,7 +3974,14 @@ public partial class MainWindow : Window
 
         if (item.OcrWords.Count == 0)
         {
-            EnsurePreviewOcr(item);
+            if (item.OcrRecognizedAt is null)
+            {
+                EnsurePreviewOcr(item);
+            }
+            else
+            {
+                SetStatus("No selectable text found. Use Extract text to run OCR again.");
+            }
             return;
         }
 
@@ -4005,7 +4069,7 @@ public partial class MainWindow : Window
         try
         {
             SetStatus("Recognizing text in the capture...");
-            if (await RecognizeAndStoreOcrAsync(item, copyText: false))
+            if (await RecognizeAndStoreOcrAsync(item, copyText: false) && ReferenceEquals(CaptureList.SelectedItem, item))
             {
                 ConfigurePreviewLiveText(item);
                 SetStatus(item.OcrWords.Count > 0
@@ -4131,10 +4195,7 @@ public partial class MainWindow : Window
             existing.OcrRecognizedAt = indexed.OcrRecognizedAt;
             existing.OcrWords = indexed.OcrWords;
             existing.Notes = indexed.Notes;
-            if (ReferenceEquals(CaptureList.SelectedItem, existing))
-            {
-                UpdateCaptureDetails(existing);
-            }
+            RefreshMetadata(existing);
         });
     }
 

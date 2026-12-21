@@ -16,6 +16,20 @@ namespace GoatShot.Tests;
 public sealed class CaptureGalleryTests
 {
     [TestMethod]
+    public void MissingImageDisablesFileActionsEvenWhenAiIsConfigured()
+    {
+        var item = new CaptureItem { FilePath = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.png") };
+        var model = CaptureTaskWindowModels.Build(item, new AppSettings { AiEnabled = true });
+
+        foreach (var action in model.Actions.Where(action =>
+            action.Kind is not (CaptureTaskActionKind.DryRunScript or CaptureTaskActionKind.DryRunWebhook)))
+        {
+            Assert.IsFalse(action.IsEnabled, action.Title);
+            StringAssert.Contains(action.DisabledReason, "missing");
+        }
+    }
+
+    [TestMethod]
     public void HistoryIncludesAllImagesNewestFirstWithoutDuplicatesOrPrivateHistory()
     {
         var captures = Enumerable.Range(0, 2000).Select(CreateCapture).ToList();

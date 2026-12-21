@@ -145,7 +145,7 @@ if (-not (Test-Path -LiteralPath $packageFullPath -PathType Leaf)) {
 }
 
 $timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
-$extractRoot = Join-Path $outputFullPath "extract-$timestamp"
+$extractRoot = Join-Path $outputFullPath "extract-$timestamp-$([Guid]::NewGuid().ToString('N').Substring(0, 8))"
 $entries = @()
 
 if ($issues.Count -eq 0) {
@@ -163,7 +163,9 @@ if ($issues.Count -eq 0) {
         $archive.Dispose()
     }
 
-    Expand-Archive -LiteralPath $packageFullPath -DestinationPath $extractRoot -Force
+    # Windows PowerShell's .NET Framework lacks the overwrite overload used by
+    # some versions of Expand-Archive. Each verification has a fresh destination.
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($packageFullPath, $extractRoot)
 }
 
 $receiptsRequiredPaths = @(

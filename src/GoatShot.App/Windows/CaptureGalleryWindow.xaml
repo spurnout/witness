@@ -79,9 +79,9 @@
                         WindowChrome.IsHitTestVisibleInChrome="True" AutomationProperties.Name="Close capture gallery" />
             </Grid>
             <DockPanel DockPanel.Dock="Bottom" Margin="16,10,16,12">
-                <TextBlock x:Name="CaptureCountText" Foreground="{StaticResource WorkspaceSecondaryTextBrush}" FontSize="11" Margin="0,0,20,0" />
-                <TextBlock x:Name="DismissHintText" Foreground="{StaticResource WorkspaceSecondaryTextBrush}" FontSize="11" TextAlignment="Right"
-                           TextWrapping="Wrap" Text="Hover to keep open · Double-click an image for actions" />
+                <TextBlock x:Name="CaptureCountText" Foreground="{StaticResource WorkspaceSecondaryTextBrush}" FontSize="12" Margin="0,0,20,0" />
+                <TextBlock x:Name="DismissHintText" Foreground="{StaticResource WorkspaceSecondaryTextBrush}" FontSize="12" TextAlignment="Right"
+                           TextWrapping="Wrap" Text="Hover to keep open · Double-click or press Enter for actions" />
             </DockPanel>
             <!-- Virtualize rows so opening a large history only decodes the visible thumbnails. -->
             <ListBox x:Name="CaptureRows" Margin="8,0,8,0" Padding="0" BorderThickness="0"
@@ -137,7 +137,7 @@
                                                 <Image x:Name="ThumbnailImage" Source="{Binding Item, Converter={StaticResource ThumbnailConverter}}"
                                                        Stretch="Uniform" HorizontalAlignment="Stretch" />
                                             </Grid>
-                                            <TextBlock Text="{Binding Item.FileName}" Foreground="{StaticResource WorkspaceSecondaryTextBrush}" FontSize="10"
+                                            <TextBlock Text="{Binding Item.FileName}" Foreground="{StaticResource WorkspaceSecondaryTextBrush}" FontSize="11"
                                                        Margin="0,5,0,0" TextTrimming="CharacterEllipsis" Width="130" />
                                         </StackPanel>
                                     </Button>

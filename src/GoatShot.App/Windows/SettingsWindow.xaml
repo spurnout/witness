@@ -191,7 +191,9 @@
                 <CheckBox x:Name="HoverAutoSelectBox"
                           Content="Highlight the window under the cursor while selecting"
                           AutomationProperties.Name="Highlight the window under the cursor while selecting" />
-                <CheckBox x:Name="PrivateModeBox" Content="Private capture mode: save temporary files but do not index workspace history" />
+                <CheckBox x:Name="PrivateModeBox" Content="Private screenshot mode" />
+                <TextBlock Text="Saves screenshots as temporary files outside the library. Clipboard and automation settings still apply."
+                           Foreground="{StaticResource MutedInkBrush}" FontSize="12" TextWrapping="Wrap" Margin="0,2,0,8" />
                 <CheckBox x:Name="RunAtStartupBox" Content="Run Receipts when I sign in to Windows" />
                 <CheckBox x:Name="OcrIndexingBox"
                           Content="Index new captures with local OCR in the background"

@@ -18,6 +18,9 @@
             <Setter Property="AutomationProperties.HelpText" Value="Editor annotation tool" />
         </Style>
         <Style x:Key="PrivacyToolButton" TargetType="Button" BasedOn="{StaticResource EditorToolButton}">
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="MinHeight" Value="40" />
+            <Setter Property="Padding" Value="9,6" />
             <Setter Property="Background" Value="#321820" />
             <Setter Property="BorderBrush" Value="{StaticResource WarnBrush}" />
             <Setter Property="Foreground" Value="#FFE9BD" />
@@ -67,7 +70,7 @@
                                     <Button x:Name="StepToolButton" Content="#" ToolTip="Step marker" AutomationProperties.Name="Step marker" AutomationProperties.HelpText="Step marker annotation tool" Tag="Step" Click="Tool_Click" Style="{StaticResource EditorToolButton}" />
                                     <Button x:Name="HighlightToolButton" Content="H" ToolTip="Highlight" AutomationProperties.Name="Highlight" AutomationProperties.HelpText="Highlight annotation tool" Tag="Highlight" Click="Tool_Click" Style="{StaticResource EditorToolButton}" />
                                     <Button x:Name="SpotlightToolButton" Content="◉" ToolTip="Spotlight" AutomationProperties.Name="Spotlight" AutomationProperties.HelpText="Spotlight annotation tool" Tag="Spotlight" Click="Tool_Click" Style="{StaticResource EditorToolButton}" />
-                                    <Button x:Name="CropToolButton" Content="⌗" ToolTip="Crop" AutomationProperties.Name="Crop" AutomationProperties.HelpText="Crop annotation tool" Tag="Crop" Click="Tool_Click" Style="{StaticResource EditorToolButton}" />
+                                    <Button x:Name="CropToolButton" Content="&#xE7A8;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" ToolTip="Crop" AutomationProperties.Name="Crop" AutomationProperties.HelpText="Crop annotation tool" Tag="Crop" Click="Tool_Click" Style="{StaticResource EditorToolButton}" />
                                 </WrapPanel>
                             </StackPanel>
                         </Border>
@@ -86,10 +89,10 @@
                                            FontWeight="SemiBold"
                                            Margin="2,0,0,6" />
                                 <WrapPanel>
-                                    <Button x:Name="RedactToolButton" Content="█" ToolTip="Solid redaction" AutomationProperties.Name="Solid redaction" AutomationProperties.HelpText="Solid redaction privacy masking tool" Tag="Redact" Click="Tool_Click" Style="{StaticResource PrivacyToolButton}" />
-                                    <Button x:Name="BlurToolButton" Content="~" ToolTip="Blur selected area" AutomationProperties.Name="Blur selected area" AutomationProperties.HelpText="Blur selected area privacy masking tool" Tag="Blur" Click="Tool_Click" Style="{StaticResource PrivacyToolButton}" />
-                                    <Button x:Name="PixelateToolButton" Content="▦" ToolTip="Pixelate selected area" AutomationProperties.Name="Pixelate selected area" AutomationProperties.HelpText="Pixelate selected area privacy masking tool" Tag="Pixelate" Click="Tool_Click" Style="{StaticResource PrivacyToolButton}" />
-                                    <Button x:Name="ReviewSensitiveRegionsButton" Content="OCR" ToolTip="Review OCR-sensitive regions" AutomationProperties.Name="Review OCR-sensitive regions" AutomationProperties.HelpText="Review OCR-sensitive regions privacy masking tool" Click="ReviewSensitiveRegions_Click" Style="{StaticResource PrivacyToolButton}" />
+                                    <Button x:Name="RedactToolButton" Content="Redact" ToolTip="Solid redaction" AutomationProperties.Name="Solid redaction" AutomationProperties.HelpText="Solid redaction privacy masking tool" Tag="Redact" Click="Tool_Click" Style="{StaticResource PrivacyToolButton}" />
+                                    <Button x:Name="BlurToolButton" Content="Blur" ToolTip="Blur selected area" AutomationProperties.Name="Blur selected area" AutomationProperties.HelpText="Blur selected area privacy masking tool" Tag="Blur" Click="Tool_Click" Style="{StaticResource PrivacyToolButton}" />
+                                    <Button x:Name="PixelateToolButton" Content="Pixelate" ToolTip="Pixelate selected area" AutomationProperties.Name="Pixelate selected area" AutomationProperties.HelpText="Pixelate selected area privacy masking tool" Tag="Pixelate" Click="Tool_Click" Style="{StaticResource PrivacyToolButton}" />
+                                    <Button x:Name="ReviewSensitiveRegionsButton" Content="Review OCR" ToolTip="Review OCR-sensitive regions" AutomationProperties.Name="Review OCR-sensitive regions" AutomationProperties.HelpText="Review OCR-sensitive regions privacy masking tool" Click="ReviewSensitiveRegions_Click" Style="{StaticResource PrivacyToolButton}" />
                                     <Button x:Name="ApplySensitiveRegionsButton" Content="Apply" ToolTip="Apply OCR-sensitive redactions" AutomationProperties.Name="Apply OCR-sensitive redactions" AutomationProperties.HelpText="Apply OCR-sensitive redactions privacy masking tool" Click="ApplySensitiveRegions_Click" Style="{StaticResource PrivacyToolButton}" />
                                 </WrapPanel>
                             </StackPanel>

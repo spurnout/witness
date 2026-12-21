@@ -35,10 +35,13 @@ public static class CaptureTaskWindowRenderer
             await File.WriteAllBytesAsync(capturePath, new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }, cancellationToken);
         }
 
-        services.Settings.AiEnabled = true;
-        services.Settings.CustomScriptCommand = "Write-Output ('https://example.test/captures/' + {id})";
-        services.Settings.CustomWebhookUrl = "https://example.test/hooks/goatshot?token=preview-token";
-        services.Settings.DefaultShareDestination = "Custom webhook";
+        var previewSettings = new AppSettings
+        {
+            AiEnabled = true,
+            CustomScriptCommand = "Write-Output ('https://example.test/captures/' + {id})",
+            CustomWebhookUrl = "https://example.test/hooks/goatshot?token=preview-token",
+            DefaultShareDestination = "Custom webhook"
+        };
 
         var item = new CaptureItem
         {
@@ -55,7 +58,7 @@ public static class CaptureTaskWindowRenderer
             OcrText = "Synthetic OCR context"
         };
 
-        var window = new CaptureTaskWindow(CaptureTaskWindowModels.Build(item, services.Settings))
+        var window = new CaptureTaskWindow(CaptureTaskWindowModels.Build(item, previewSettings))
         {
             WindowStartupLocation = WindowStartupLocation.Manual,
             Left = -10000,

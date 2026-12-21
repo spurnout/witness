@@ -46,7 +46,7 @@ public partial class CaptureGalleryWindow : Window
         _dismissTimer.Tick += DismissTimer_Tick;
         if (seconds == 0)
         {
-            DismissHintText.Text = "Double-click an image for actions · Esc to close";
+            DismissHintText.Text = "Double-click or press Enter for actions · Esc to close";
         }
 
         Loaded += (_, _) => RestartAutoDismiss();
@@ -123,7 +123,7 @@ public partial class CaptureGalleryWindow : Window
             ? "Private capture · Temporary"
             : total > MaxEntries
                 ? $"Latest {MaxEntries} of {total} screenshots · Open library for the rest"
-                : $"{total} screenshots · Newest first";
+                : total == 1 ? "1 screenshot" : $"{total:N0} screenshots · Newest first";
         if (CaptureRows.Items.Count > 0)
         {
             CaptureRows.ScrollIntoView(CaptureRows.Items[0]);
@@ -235,9 +235,15 @@ public sealed class CaptureGalleryThumbnailConverter : IValueConverter
             return null;
         }
 
-        foreach (var path in new[] { item.ThumbnailPath, item.FilePath }.Distinct())
+        var paths = CaptureLibrary.IsImageFile(item.FilePath)
+            ? new[] { item.ThumbnailPath, item.FilePath }
+            : new[] { item.ThumbnailPath };
+        var width = item.Height > item.Width && item.Width > 0
+            ? Math.Max(1, (int)(220d * item.Width / item.Height))
+            : 280;
+        foreach (var path in paths.Distinct(StringComparer.OrdinalIgnoreCase))
         {
-            if (ThumbnailImageCache.TryLoad(path, 280) is { } image)
+            if (ThumbnailImageCache.TryLoad(path, width, cache: !item.IsPrivate) is { } image)
             {
                 return image;
             }

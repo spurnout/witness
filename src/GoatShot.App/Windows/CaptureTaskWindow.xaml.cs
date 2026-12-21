@@ -115,10 +115,12 @@ public partial class CaptureTaskWindow : Window
         button.IsEnabled = action.IsEnabled;
         button.ToolTip = action.IsEnabled
             ? action.Description
-            : $"{action.Description} {action.DisabledReason}".Trim();
+            : action.DisabledReason;
+        System.Windows.Automation.AutomationProperties.SetHelpText(button, (string)button.ToolTip);
+        System.Windows.Controls.ToolTipService.SetShowOnDisabled(button, true);
         if (!action.IsEnabled)
         {
-            button.Opacity = 0.45;
+            button.Opacity = 0.65;
         }
     }
 

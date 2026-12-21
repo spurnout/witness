@@ -9,6 +9,7 @@
         MinWidth="960"
         MinHeight="640"
         SizeChanged="Workspace_SizeChanged"
+        PreviewKeyDown="Workspace_PreviewKeyDown"
         Loaded="Window_Loaded"
         Closing="Window_Closing"
         controls:AppWindowChrome.IsEnabled="True"
@@ -22,6 +23,10 @@
 
     <Window.Resources>
         <controls:ThumbnailPathConverter x:Key="LibraryThumbnailConverter" />
+
+        <Style x:Key="ButtonLabel" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+        </Style>
 
         <Style x:Key="WorkspaceButton" TargetType="Button">
             <Setter Property="Foreground" Value="{StaticResource WorkspaceSecondaryTextBrush}" />
@@ -44,7 +49,11 @@
                                 CornerRadius="8">
                             <ContentPresenter Margin="{TemplateBinding Padding}"
                                               HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
-                                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+                                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}">
+                                <ContentPresenter.Resources>
+                                    <Style TargetType="TextBlock" BasedOn="{StaticResource ButtonLabel}" />
+                                </ContentPresenter.Resources>
+                            </ContentPresenter>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
@@ -60,7 +69,7 @@
                                 <Setter TargetName="Chrome" Property="BorderThickness" Value="2" />
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
-                                <Setter Property="Opacity" Value="0.45" />
+                                <Setter Property="Opacity" Value="0.8" />
                                 <Setter TargetName="Chrome" Property="Background" Value="#11191C" />
                                 <Setter TargetName="Chrome" Property="BorderBrush" Value="#26343A" />
                                 <Setter Property="Foreground" Value="#718287" />
@@ -73,10 +82,10 @@
         </Style>
 
         <Style x:Key="CaptureModeButton" TargetType="Button" BasedOn="{StaticResource WorkspaceButton}">
-            <Setter Property="MinWidth" Value="96" />
+            <Setter Property="MinWidth" Value="76" />
             <Setter Property="Height" Value="42" />
             <Setter Property="Margin" Value="0,4,8,4" />
-            <Setter Property="Padding" Value="10,8" />
+            <Setter Property="Padding" Value="9,8" />
             <Setter Property="FontSize" Value="15" />
         </Style>
 
@@ -97,9 +106,9 @@
         </Style>
 
         <Style x:Key="ToolButton" TargetType="Button" BasedOn="{StaticResource WorkspaceButton}">
-            <Setter Property="Width" Value="42" />
-            <Setter Property="Height" Value="42" />
-            <Setter Property="MinHeight" Value="42" />
+            <Setter Property="Width" Value="38" />
+            <Setter Property="Height" Value="36" />
+            <Setter Property="MinHeight" Value="36" />
             <Setter Property="Padding" Value="0" />
             <Setter Property="Margin" Value="0,0,6,0" />
             <Setter Property="Background" Value="Transparent" />
@@ -110,7 +119,7 @@
             <Setter Property="Background" Value="{StaticResource WorkspaceAccentBrush}" />
             <Setter Property="BorderBrush" Value="{StaticResource WorkspaceAccentBrush}" />
             <Setter Property="Foreground" Value="{StaticResource WorkspaceAccentDarkBrush}" />
-            <Setter Property="MinWidth" Value="126" />
+            <Setter Property="MinWidth" Value="96" />
         </Style>
 
         <Style x:Key="DangerTextButton" TargetType="Button" BasedOn="{StaticResource WorkspaceButton}">
@@ -271,7 +280,8 @@
                                 <TextBox x:Name="SearchBox"
                                          AutomationProperties.Name="Search captures"
                                          TextChanged="SearchBox_TextChanged"
-                                         ToolTip="Search file names, capture types, notes, and OCR text"
+                                         ToolTip="Search files, apps, windows, URLs, notes and recognized text (Ctrl+F or /)"
+                                         AutomationProperties.AcceleratorKey="Ctrl+F"
                                          Background="Transparent"
                                          BorderThickness="0"
                                          Padding="2,9"
@@ -285,7 +295,12 @@
                                            Margin="3,0,0,0"
                                            IsHitTestVisible="False" />
                             </Grid>
-                            <Border Grid.Column="2"
+                            <Button x:Name="ClearSearchButton" Grid.Column="2" Width="28" Height="28" MinHeight="28"
+                                    Style="{StaticResource HeaderIconButton}" Margin="0,0,4,0"
+                                    Visibility="Collapsed" Click="ClearSearch_Click"
+                                    Content="&#xE8BB;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12"
+                                    ToolTip="Clear search (Esc)" AutomationProperties.Name="Clear search" />
+                            <Border x:Name="SearchShortcut" Grid.Column="2"
                                     Width="22"
                                     Height="24"
                                     Background="#18252A"
@@ -319,18 +334,6 @@
                                        FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
                                        FontSize="16" />
                         </Button>
-                        <Border Width="38"
-                                Height="38"
-                                CornerRadius="19"
-                                Background="#28454D"
-                                ToolTip="Personal local profile"
-                                AutomationProperties.Name="Personal local profile">
-                            <TextBlock Text="P"
-                                       FontWeight="Bold"
-                                       Foreground="{StaticResource WorkspaceSecondaryTextBrush}"
-                                       HorizontalAlignment="Center"
-                                       VerticalAlignment="Center" />
-                        </Border>
                     </StackPanel>
             </Grid>
         </Grid>
@@ -357,10 +360,10 @@
                                     Style="{StaticResource PrimaryCaptureModeButton}"
                                     AutomationProperties.Name="Capture a screen region">
                                 <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="&#xE922;"
+                                    <TextBlock Text="&#xE922;" Style="{StaticResource ButtonLabel}"
                                                FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
                                                Margin="0,0,8,0" />
-                                    <TextBlock Text="Region" />
+                                    <TextBlock Text="Region" Style="{StaticResource ButtonLabel}" />
                                 </StackPanel>
                             </Button>
                             <Button Content="Window"
@@ -377,7 +380,7 @@
                                     AutomationProperties.Name="Record an MP4 video">
                                 <StackPanel Orientation="Horizontal">
                                     <Ellipse Width="8" Height="8" Fill="#FF6B6B" Margin="0,0,8,0" />
-                                    <TextBlock Text="Video" />
+                                    <TextBlock Text="Video" Style="{StaticResource ButtonLabel}" />
                                 </StackPanel>
                             </Button>
                             <Button x:Name="ReplayStateButton"
@@ -387,7 +390,7 @@
                                     ToolTip="Replay keeps only a bounded local rolling buffer until you save it">
                                 <StackPanel Orientation="Horizontal">
                                     <Ellipse x:Name="ReplayStateDot" Width="8" Height="8" Fill="#52666B" Margin="0,0,8,0" />
-                                    <TextBlock x:Name="ReplayStateButtonText" Text="Replay off" />
+                                    <TextBlock x:Name="ReplayStateButtonText" Text="Replay off" Style="{StaticResource ButtonLabel}" />
                                 </StackPanel>
                             </Button>
                             <Button x:Name="SaveReplayButton"
@@ -546,20 +549,20 @@
                 <Border Grid.Column="1" Background="{StaticResource WorkspaceShellBrush}" Padding="24,20,24,14">
                     <Grid>
                         <Grid.RowDefinitions>
-                            <RowDefinition Height="54" />
+                            <RowDefinition Height="Auto" />
                             <RowDefinition Height="*" />
                             <RowDefinition Height="Auto" />
-                            <RowDefinition Height="116" />
+                            <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
 
-                        <Border Grid.Row="0"
+                        <Border x:Name="EditToolsPanel" Grid.Row="0"
                                 HorizontalAlignment="Left"
                                 Background="{StaticResource WorkspaceSurfaceBrush}"
                                 BorderBrush="{StaticResource WorkspaceBorderBrush}"
                                 BorderThickness="1"
                                 CornerRadius="10"
-                                Padding="8,5"
-                                Margin="0,0,0,12">
+                                Padding="6,3"
+                                Margin="0,0,0,10">
                             <StackPanel x:Name="EditorToolbarActions" Orientation="Horizontal" IsEnabled="False">
                                 <TextBlock Text="Edit tools"
                                            Foreground="{StaticResource WorkspaceMutedTextBrush}"
@@ -624,73 +627,46 @@
                                     </Grid>
                                 </Viewbox>
 
-                                <Border x:Name="EmptyState"
-                                        Background="#0E171B"
-                                        BorderBrush="{StaticResource WorkspaceBorderBrush}"
-                                        BorderThickness="1"
-                                        CornerRadius="10"
-                                        Padding="30"
-                                        Width="420"
-                                        HorizontalAlignment="Center"
-                                        VerticalAlignment="Center"
-                                        AutomationProperties.Name="Empty capture workspace">
-                                    <StackPanel>
-                                        <Border Width="56" Height="56" CornerRadius="14" Background="#173A35" HorizontalAlignment="Center">
-                                            <TextBlock Text="&#xE722;"
-                                                       FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
-                                                       FontSize="24"
+                                <ScrollViewer x:Name="EmptyState" VerticalScrollBarVisibility="Auto"
+                                              HorizontalScrollBarVisibility="Disabled" Focusable="False"
+                                              AutomationProperties.Name="Capture workspace">
+                                    <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="390" Margin="8">
+                                        <Border Width="52" Height="52" CornerRadius="14" Background="#173A35" HorizontalAlignment="Center">
+                                            <TextBlock x:Name="EmptyIcon" Text="&#xE722;"
+                                                       FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="24"
                                                        Foreground="{StaticResource WorkspaceAccentBrush}"
-                                                       HorizontalAlignment="Center"
-                                                       VerticalAlignment="Center" />
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
                                         </Border>
-                                        <TextBlock Text="Capture anything"
-                                                   FontSize="18"
-                                                   FontWeight="SemiBold"
-                                                   TextAlignment="Center"
-                                                   Margin="0,14,0,6" />
-                                        <TextBlock Foreground="{StaticResource WorkspaceSecondaryTextBrush}"
-                                                   FontSize="13"
-                                                   TextAlignment="Center"
-                                                   TextWrapping="Wrap"><Run Text="Press " /><Run x:Name="EmptyStateHotkeyRun" Text="PrintScreen" FontWeight="SemiBold" /><Run Text=" from anywhere. The image is copied automatically and added to Recent." /></TextBlock>
-                                        <Button Content="Capture a region"
-                                                Click="PrimaryRegionCapture_Click"
-                                                Style="{StaticResource PrimaryActionButton}"
-                                                HorizontalAlignment="Center"
-                                                Margin="0,18,0,0"
+                                        <TextBlock x:Name="EmptyTitle" Text="Capture a region" FontSize="21"
+                                                   FontWeight="SemiBold" TextAlignment="Center" Margin="0,14,0,6"
+                                                   AutomationProperties.LiveSetting="Polite" />
+                                        <TextBlock x:Name="EmptyGuidance" Foreground="{StaticResource WorkspaceSecondaryTextBrush}"
+                                                   FontSize="14" TextAlignment="Center" TextWrapping="Wrap"><Run Text="Use " /><Run x:Name="EmptyStateHotkeyRun" Text="Region" FontWeight="SemiBold" /><Run Text=" to select part of the screen. You can also capture a window or the full screen from the toolbar." /></TextBlock>
+                                        <TextBlock x:Name="EmptyDescription" Visibility="Collapsed" FontSize="14"
+                                                   Foreground="{StaticResource WorkspaceSecondaryTextBrush}"
+                                                   TextAlignment="Center" TextWrapping="Wrap" />
+                                        <Button x:Name="StartCaptureButton" Content="Capture a region" Click="PrimaryRegionCapture_Click"
+                                                Style="{StaticResource PrimaryActionButton}" HorizontalAlignment="Center" Margin="0,18,0,0"
                                                 AutomationProperties.Name="Capture a region from the empty workspace" />
+                                        <Button x:Name="ResetFiltersButton" Content="Show all captures" Click="ResetFilters_Click"
+                                                Style="{StaticResource PrimaryActionButton}" HorizontalAlignment="Center" Margin="0,18,0,0"
+                                                Visibility="Collapsed" AutomationProperties.Name="Clear search and show all captures" />
                                     </StackPanel>
-                                </Border>
-
-                                <Border HorizontalAlignment="Right"
-                                        VerticalAlignment="Bottom"
-                                        Background="#D919252A"
-                                        BorderBrush="{StaticResource WorkspaceBorderBrush}"
-                                        BorderThickness="1"
-                                        CornerRadius="7"
-                                        Padding="10,5"
-                                        Margin="0,0,4,4">
-                                    <TextBlock x:Name="PreviewHint"
-                                               Text="Fit"
-                                               Foreground="{StaticResource WorkspaceSecondaryTextBrush}"
-                                               FontSize="12"
-                                               MaxWidth="280"
-                                               TextTrimming="CharacterEllipsis"
-                                               AutomationProperties.Name="Preview status" />
-                                </Border>
+                                </ScrollViewer>
                             </Grid>
                         </Border>
 
-                        <StackPanel Grid.Row="2" Margin="0,10,0,0">
+                        <StackPanel x:Name="SelectionPanel" Grid.Row="2" Margin="0,10,0,0">
                             <TextBlock x:Name="SelectionHelpText" Text="Select a capture to copy, share, or edit."
                                        Foreground="{StaticResource WorkspaceMutedTextBrush}" FontSize="12"
                                        TextWrapping="Wrap" Margin="0,0,0,6" AutomationProperties.LiveSetting="Polite"
                                        AutomationProperties.Name="Selection actions help" />
                         <WrapPanel x:Name="SelectionActionBar" IsEnabled="False">
-                            <Button x:Name="CopySelectedButton" Grid.Column="0" Click="CopyImage_Click" Style="{StaticResource PrimaryActionButton}"
+                            <Button x:Name="CopySelectedButton" Grid.Column="0" Margin="0,0,0,6" Click="CopyImage_Click" Style="{StaticResource PrimaryActionButton}"
                                     AutomationProperties.Name="Copy selected capture" ToolTip="Copy the selected image">
                                 <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="&#xE8C8;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Margin="0,0,8,0" />
-                                    <TextBlock Text="Copy" />
+                                    <TextBlock Text="&#xE8C8;" Style="{StaticResource ButtonLabel}" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Margin="0,0,8,0" />
+                                    <TextBlock Text="Copy" Style="{StaticResource ButtonLabel}" />
                                 </StackPanel>
                             </Button>
                             <Button x:Name="SaveCopyButton" Grid.Column="1" Content="Save copy" Click="SaveCopy_Click" Style="{StaticResource WorkspaceButton}"
@@ -718,12 +694,19 @@
                         </WrapPanel>
                         </StackPanel>
 
-                        <Grid Grid.Row="3" Margin="0,8,0,0">
+                        <Grid x:Name="Filmstrip" Grid.Row="3" Height="130" Margin="0,6,0,0">
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="24" />
                                 <RowDefinition Height="*" />
                             </Grid.RowDefinitions>
-                            <TextBlock Text="RECENT" Style="{StaticResource SectionLabel}" VerticalAlignment="Top" />
+                            <DockPanel VerticalAlignment="Top">
+                                <TextBlock x:Name="RecentLabel" Text="RECENT" Style="{StaticResource SectionLabel}"
+                                           AutomationProperties.LiveSetting="Polite" Margin="0,0,16,0" />
+                                <TextBlock x:Name="PreviewHint" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis"
+                                           Foreground="{StaticResource WorkspaceSecondaryTextBrush}" FontSize="12"
+                                           ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                                           AutomationProperties.Name="Preview status" />
+                            </DockPanel>
                             <ListBox x:Name="CaptureList"
                                      Grid.Row="1"
                                      AutomationProperties.Name="Recent captures"
@@ -965,7 +948,8 @@
                     <Ellipse Grid.Column="0" Width="9" Height="9" Fill="#45E18A" VerticalAlignment="Center" Margin="0,0,9,0" />
                     <TextBlock x:Name="StatusText"
                                Grid.Column="1"
-                               Text="Ready"
+                               Text="Ready" TextTrimming="CharacterEllipsis" Margin="0,0,12,0"
+                               ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
                                Foreground="{StaticResource WorkspaceSecondaryTextBrush}"
                                FontSize="12"
                                VerticalAlignment="Center"

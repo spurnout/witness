@@ -76,6 +76,8 @@ Recording offers **Record now** and **Replay** modes. Replay is opt-in; while ar
 ### Library and editing
 
 - Local searchable capture library with thumbnails. Favorites, collections, and an in-app trash are not available in `0.3.0`; Delete (the button or the Delete key, with one or several captures selected) asks for confirmation and moves the files to the Windows Recycle Bin. Private captures are deleted permanently.
+- Press `Ctrl+F` or `/` to search the library. Press `Esc` in the search box to clear the query. **Screenshots** includes extracted frames. **Videos & GIFs** includes saved replays and imported videos. Other files, such as PDFs, remain in **All captures**.
+- Private screenshot mode skips the library and its thumbnail cache. The screenshot is still a file in the temporary folder. Clipboard copying and configured automations still apply.
 - Background OCR indexing, on by default: every new image capture is OCR'd locally shortly after it is saved, and existing captures are indexed gradually, so library search finds words that only appear inside a screenshot. Settings → General toggles it; everything runs on-device with Windows OCR.
 - Live Text on the preview: drag over the selected capture's preview to select the text under the cursor — it is copied on release and the matched words flash. Captures without stored OCR are recognized on first use.
 - Select exactly two image captures and press **Compare** (also in the command palette) for a side-by-side view: a *possible addition / edit / deletion* verdict, added and removed words highlighted on each image, and a coarse pixel-difference readout.
@@ -128,7 +130,7 @@ Receipts stores captures and application state locally by default. Nothing is up
 
 For custom or isolated roots, set `RECEIPTS_LIBRARY_ROOT` and `RECEIPTS_LOCAL_ROOT`. Legacy `GOATSHOT_LIBRARY_ROOT` and `GOATSHOT_LOCAL_ROOT` aliases remain accepted when the corresponding Receipts variable is unset; the `RECEIPTS_*` value wins, and diagnostics identify legacy fallback use.
 
-An upgrade copies small durable state without overwriting existing Receipts files. It does not move an existing capture library; the configured legacy library path remains in use until the user explicitly changes it.
+An upgrade using the default data folder copies small durable state without overwriting existing Receipts files. It does not move an existing capture library. The configured legacy library path remains in use until the user explicitly changes it. A custom `RECEIPTS_LOCAL_ROOT` starts independently of the default GoatShot profile. Set `GOATSHOT_LOCAL_ROOT` as well to migrate from that specific folder.
 
 Transcription options are deliberately explicit:
 

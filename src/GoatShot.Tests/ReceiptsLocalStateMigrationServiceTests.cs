@@ -36,6 +36,31 @@ public sealed class ReceiptsLocalStateMigrationServiceTests
     }
 
     [TestMethod]
+    public async Task CustomRoot_OnlyMigratesAnExplicitLegacyProfile()
+    {
+        WriteLegacyFile("settings.json", "legacy settings");
+        var variables = new Dictionary<string, string?> { ["RECEIPTS_LOCAL_ROOT"] = _receiptsRoot };
+        ReceiptsLocalStateMigrationService Create() =>
+            ReceiptsLocalStateMigrationService.CreateForCurrentUser(name => variables.GetValueOrDefault(name), _ => _testRoot);
+
+        Assert.AreEqual(LocalStateMigrationStatus.NotNeeded, (await Create().MigrateAsync()).Status);
+        Assert.IsFalse(File.Exists(Path.Combine(_receiptsRoot, "settings.json")));
+
+        variables["GOATSHOT_LOCAL_ROOT"] = _legacyRoot;
+        Assert.AreEqual(LocalStateMigrationStatus.Completed, (await Create().MigrateAsync()).Status);
+        Assert.AreEqual("legacy settings", File.ReadAllText(Path.Combine(_receiptsRoot, "settings.json")));
+    }
+
+    [TestMethod]
+    public async Task DefaultRoot_StillMigratesLegacyState()
+    {
+        WriteLegacyFile("settings.json", "legacy settings");
+        var service = ReceiptsLocalStateMigrationService.CreateForCurrentUser(_ => null, _ => _testRoot);
+        Assert.AreEqual(LocalStateMigrationStatus.Completed, (await service.MigrateAsync()).Status);
+        Assert.AreEqual("legacy settings", File.ReadAllText(Path.Combine(_receiptsRoot, "settings.json")));
+    }
+
+    [TestMethod]
     public async Task MigrateAsync_CopiesOnlyAllowlistedDurableStateAndLeavesMediaInPlace()
     {
         var settings = """

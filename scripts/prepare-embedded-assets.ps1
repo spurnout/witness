@@ -63,7 +63,8 @@ Get-LockedFile $lock.ffmpeg.source $lock.ffmpeg.sha256 $ffmpegArchive
 Get-LockedFile $lock.personSegmentation.source $lock.personSegmentation.sha256 $modelFile
 
 $ffmpegExtract = Join-Path $stagingRoot "ffmpeg-source"
-Expand-Archive -LiteralPath $ffmpegArchive -DestinationPath $ffmpegExtract -Force
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[System.IO.Compression.ZipFile]::ExtractToDirectory($ffmpegArchive, $ffmpegExtract)
 $ffmpegBin = Get-ChildItem -LiteralPath $ffmpegExtract -Recurse -Directory |
     Where-Object { $_.Name -eq "bin" -and (Test-Path (Join-Path $_.FullName "ffmpeg.exe")) } |
     Select-Object -First 1

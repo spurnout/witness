@@ -2193,8 +2193,7 @@ public partial class SettingsWindow : Window
     private void UpdatePostCaptureActionHelpText()
     {
         var action = PostCaptureActionCatalog.Parse(SelectedComboBoxTag(PostCaptureActionBox));
-        PostCaptureActionHelpText.Text = PostCaptureActionCatalog.Describe(action).Description +
-            " Copying is governed by the checkbox below, so clearing that box while Copy quietly is selected saves the capture without touching the clipboard.";
+        PostCaptureActionHelpText.Text = PostCaptureActionCatalog.Describe(action).Description;
     }
 
     private static string SelectedComboBoxTag(System.Windows.Controls.ComboBox comboBox)

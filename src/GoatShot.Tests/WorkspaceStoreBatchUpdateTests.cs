@@ -12,6 +12,131 @@ namespace GoatShot.Tests;
 public sealed class WorkspaceStoreBatchUpdateTests
 {
     [TestMethod]
+    public void DeleteItemAsync_RefusesReplacedImagesAndUnmanagedReceiptFolders()
+    {
+        WithTempStore((store, paths) =>
+        {
+            var file = WritePng(paths, "keep-me.png");
+            var stale = store.AddImageFileAsync(file, CaptureKind.Imported).Result;
+            var replacement = store.AddImageFileAsync(file, CaptureKind.Imported).Result;
+            Assert.Throws<IOException>(() => store.DeleteItemAsync(stale, deleteFile: true).GetAwaiter().GetResult());
+            Assert.AreEqual(replacement.Id, store.Load().Single().Id);
+
+            var receipt = new CaptureItem { FilePath = paths.TempRoot, Kind = CaptureKind.ReplayReceipt };
+            store.UpdateItemAsync(receipt).Wait();
+            Assert.Throws<IOException>(() => store.DeleteItemAsync(receipt, deleteFile: true).GetAwaiter().GetResult());
+            Assert.IsTrue(File.Exists(file));
+            Assert.AreEqual(2, store.Load().Count);
+        });
+    }
+
+    [TestMethod]
+    public void Recycle_RejectsDirectoriesThatReplaceIndexedFiles()
+    {
+        WithTempStore((store, paths) =>
+        {
+            var file = WritePng(paths, "replaced.png");
+            var item = store.AddImageFileAsync(file, CaptureKind.Imported).Result;
+            File.Delete(file);
+            Directory.CreateDirectory(file);
+            var child = Path.Combine(file, "unrelated.txt");
+            File.WriteAllText(child, "keep");
+
+            Assert.Throws<IOException>(() => store.DeleteItemAsync(item, deleteFile: true, recycle: true).GetAwaiter().GetResult());
+
+            Assert.IsTrue(File.Exists(child));
+            Assert.AreEqual(item.Id, store.Load().Single().Id);
+        });
+    }
+
+    [TestMethod]
+    public void DeleteItemAsync_MarksOnlyCurrentDerivativesWithoutOverwritingChanges()
+    {
+        WithTempStore((store, paths) =>
+        {
+            var index = new WorkspaceMetadataIndex(paths);
+            store.AttachMetadataIndex(index);
+            var package = Directory.CreateDirectory(Path.Combine(paths.ReceiptsRoot, "sample")).FullName;
+            var original = new CaptureItem { FilePath = package, Kind = CaptureKind.ReplayReceipt, ReceiptId = "receipt" };
+            var linked = new CaptureItem { FilePath = "linked.png", SourceReceiptId = "receipt" };
+            var other = new CaptureItem { FilePath = "other.png", SourceReceiptId = "different" };
+            store.UpdateItemsAsync([original, linked, other]).Wait();
+            linked.Notes = "updatedword";
+            store.UpdateItemAsync(linked).Wait();
+
+            store.DeleteItemAsync(original, deleteFile: true).Wait();
+
+            var remaining = store.Load();
+            Assert.IsFalse(Directory.Exists(package));
+            Assert.AreEqual(2, remaining.Count);
+            Assert.IsFalse(remaining.Single(item => item.Id == linked.Id).SourceAvailable);
+            Assert.IsTrue(remaining.Single(item => item.Id == other.Id).SourceAvailable);
+            Assert.AreEqual(linked.Id, index.SearchIds("updatedword").Single());
+            Assert.AreEqual(0, store.UpdateItemsAsync([original], insertMissing: false).Result.Count);
+        });
+    }
+
+    [TestMethod]
+    public void PrivateScreenshot_LeavesNoLibraryEntryOrCachedPixels()
+    {
+        WithTempStore((store, paths) =>
+        {
+            var index = new WorkspaceMetadataIndex(paths);
+            store.AttachMetadataIndex(index);
+            using var captured = new CapturedBitmap(new Bitmap(20, 10), CaptureKind.Region, new CaptureBounds { Width = 20, Height = 10 });
+
+            var item = store.SaveCaptureAsync(captured, privateCapture: true).GetAwaiter().GetResult();
+            item.OcrText = "privateword";
+            store.UpdateItemAsync(item).GetAwaiter().GetResult();
+
+            Assert.IsTrue(item.IsPrivate);
+            Assert.AreEqual(paths.TempRoot, Path.GetDirectoryName(item.FilePath));
+            Assert.IsTrue(File.Exists(item.ThumbnailPath));
+            Assert.AreEqual(item.FilePath, item.ThumbnailPath);
+            Assert.AreEqual(0, Directory.GetFiles(paths.ThumbnailRoot).Length);
+            Assert.IsFalse(File.Exists(paths.IndexPath));
+            Assert.AreEqual(0, index.SearchIds("privateword").Count);
+        });
+    }
+
+    [TestMethod]
+    public void DeleteItemAsync_LockedImageRemainsSearchableAndCanBeRetried()
+    {
+        WithTempStore((store, paths) =>
+        {
+            var index = new WorkspaceMetadataIndex(paths);
+            store.AttachMetadataIndex(index);
+            var item = store.AddImageFileAsync(WritePng(paths, "lockedword.png"), CaptureKind.Imported).Result;
+            using (File.OpenRead(item.FilePath))
+            {
+                Assert.Throws<IOException>(() => store.DeleteItemAsync(item, deleteFile: true).GetAwaiter().GetResult());
+            }
+
+            Assert.AreEqual(item.Id, store.Load().Single().Id);
+            Assert.AreEqual(item.Id, index.SearchIds("lockedword").Single());
+            store.DeleteItemAsync(item, deleteFile: true).GetAwaiter().GetResult();
+            Assert.IsFalse(File.Exists(item.FilePath));
+            Assert.IsFalse(File.Exists(item.ThumbnailPath));
+            Assert.AreEqual(0, store.Load().Count);
+            Assert.AreEqual(0, index.SearchIds("lockedword").Count);
+        });
+    }
+
+    [TestMethod]
+    public void PendingMetadataUpdate_CannotOverwriteAReimport()
+    {
+        WithTempStore((store, paths) =>
+        {
+            var path = WritePng(paths, "reimport.png");
+            var old = store.AddImageFileAsync(path, CaptureKind.Imported).Result;
+            var replacement = store.AddImageFileAsync(path, CaptureKind.Imported).Result;
+            var applied = store.UpdateItemsAsync([old], insertMissing: false).Result;
+            Assert.AreEqual(0, applied.Count);
+            Assert.AreEqual(replacement.Id, store.Load().Single().Id);
+        });
+    }
+
+    [TestMethod]
     public void ImportFileCopyAsync_ConcurrentSameNameImportsPreserveEveryFile()
     {
         WithTempStore((store, paths) =>

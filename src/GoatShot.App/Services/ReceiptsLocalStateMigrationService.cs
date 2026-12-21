@@ -94,9 +94,15 @@ public sealed class ReceiptsLocalStateMigrationService
         Func<string, string?>? readVariable = null,
         Func<Environment.SpecialFolder, string>? getFolderPath = null)
     {
-        var receiptsRoot = BrandEnvironment.ResolveLocalRoot(readVariable, getFolderPath).Value;
-        var legacyRoot = BrandEnvironment.ResolveLegacyLocalRoot(readVariable, getFolderPath);
-        return new ReceiptsLocalStateMigrationService(legacyRoot, receiptsRoot);
+        var destination = BrandEnvironment.ResolveLocalRoot(readVariable, getFolderPath);
+        // An isolated profile must not inherit the user's default settings, queue or secrets.
+        // A caller can still opt into migration by specifying both roots.
+        readVariable ??= Environment.GetEnvironmentVariable;
+        var explicitSource = readVariable(BrandIdentity.LegacyEnvironmentVariable(BrandEnvironment.LocalRootSuffix));
+        var legacyRoot = destination.IsConfigured && string.IsNullOrWhiteSpace(explicitSource)
+            ? destination.Value
+            : BrandEnvironment.ResolveLegacyLocalRoot(readVariable, getFolderPath);
+        return new ReceiptsLocalStateMigrationService(legacyRoot, destination.Value);
     }
 
     public async Task<LocalStateMigrationResult> MigrateAsync(CancellationToken cancellationToken = default)

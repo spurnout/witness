@@ -122,9 +122,15 @@ public sealed partial class WorkspaceMetadataIndex
         using var transaction = connection.BeginTransaction();
         ExecuteNonQuery(connection, transaction, "DELETE FROM captures;");
         ExecuteNonQuery(connection, transaction, "DELETE FROM captures_fts;");
+        // FTS5 cannot index the id column. During a fresh rebuild, scanning the
+        // entire virtual table for each new id would make startup quadratic.
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in items.Where(item => !item.IsPrivate))
         {
-            UpsertCore(connection, transaction, item);
+            var newId = ids.Add(item.Id);
+            var newPath = paths.Add(item.FilePath);
+            UpsertCore(connection, transaction, item, knownNew: newId && newPath);
         }
 
         transaction.Commit();
@@ -165,14 +171,14 @@ public sealed partial class WorkspaceMetadataIndex
             using var transaction = connection.BeginTransaction();
             using var deleteCaptures = connection.CreateCommand();
             deleteCaptures.Transaction = transaction;
-            deleteCaptures.CommandText = "DELETE FROM captures WHERE id = $id OR file_path = $file_path;";
+            deleteCaptures.CommandText = "DELETE FROM captures WHERE id = $id OR file_path = $file_path COLLATE NOCASE;";
             deleteCaptures.Parameters.AddWithValue("$id", item.Id);
             deleteCaptures.Parameters.AddWithValue("$file_path", item.FilePath);
             deleteCaptures.ExecuteNonQuery();
 
             using var deleteFts = connection.CreateCommand();
             deleteFts.Transaction = transaction;
-            deleteFts.CommandText = "DELETE FROM captures_fts WHERE id = $id OR file_path = $file_path;";
+            deleteFts.CommandText = "DELETE FROM captures_fts WHERE id = $id OR file_path = $file_path COLLATE NOCASE;";
             deleteFts.Parameters.AddWithValue("$id", item.Id);
             deleteFts.Parameters.AddWithValue("$file_path", item.FilePath);
             deleteFts.ExecuteNonQuery();
@@ -183,17 +189,35 @@ public sealed partial class WorkspaceMetadataIndex
 
     public IReadOnlyList<string> SearchIds(string query, int limit = 200)
     {
-        return Search(query, limit)
-            .Select(hit => hit.Id)
-            .ToList();
+        return SearchCore(query, Math.Clamp(limit, 1, 1000), "c.id", reader => reader.GetString(0));
     }
 
+    // The library applies its media filter after the search, so a limit here
+    // could hide every matching video behind a page of screenshots.
+    internal IReadOnlyList<string> SearchLibraryIds(string query) =>
+        SearchCore(query, -1, "c.id", reader => reader.GetString(0));
+
     public IReadOnlyList<WorkspaceSearchHit> Search(string query, int limit = 200)
+    {
+        return SearchCore(query, Math.Clamp(limit, 1, 1000),
+            "c.id, c.file_path, f.file_name, c.kind, c.created_at, snippet(captures_fts, -1, '', '', '...', 16)",
+            reader => new WorkspaceSearchHit
+            {
+                Id = reader.GetString(0),
+                FilePath = reader.GetString(1),
+                FileName = reader.GetString(2),
+                Kind = reader.GetString(3),
+                CreatedAt = reader.GetString(4),
+                Snippet = reader.IsDBNull(5) ? string.Empty : SensitiveTextDetector.Redact(reader.GetString(5))
+            });
+    }
+
+    private IReadOnlyList<T> SearchCore<T>(string query, int limit, string projection, Func<SqliteDataReader, T> read)
     {
         var ftsQuery = BuildFtsQuery(query);
         if (string.IsNullOrWhiteSpace(ftsQuery))
         {
-            return Array.Empty<WorkspaceSearchHit>();
+            return [];
         }
 
         lock (_gate)
@@ -202,13 +226,8 @@ public sealed partial class WorkspaceMetadataIndex
             using var connection = OpenConnection();
             using var command = connection.CreateCommand();
             command.CommandText =
-                """
-                SELECT c.id,
-                       c.file_path,
-                       f.file_name,
-                       c.kind,
-                       c.created_at,
-                       snippet(captures_fts, -1, '', '', '...', 16) AS snippet
+                $"""
+                SELECT {projection}
                 FROM captures_fts f
                 JOIN captures c ON c.id = f.id
                 WHERE captures_fts MATCH $query
@@ -216,21 +235,13 @@ public sealed partial class WorkspaceMetadataIndex
                 LIMIT $limit;
                 """;
             command.Parameters.AddWithValue("$query", ftsQuery);
-            command.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 1000));
+            command.Parameters.AddWithValue("$limit", limit);
 
-            var hits = new List<WorkspaceSearchHit>();
+            var hits = new List<T>();
             using var reader = command.ExecuteReader();
             while (reader.Read())
             {
-                hits.Add(new WorkspaceSearchHit
-                {
-                    Id = reader.GetString(0),
-                    FilePath = reader.GetString(1),
-                    FileName = reader.GetString(2),
-                    Kind = reader.GetString(3),
-                    CreatedAt = reader.GetString(4),
-                    Snippet = reader.IsDBNull(5) ? string.Empty : SensitiveTextDetector.Redact(reader.GetString(5))
-                });
+                hits.Add(read(reader));
             }
 
             return hits;
@@ -257,15 +268,18 @@ public sealed partial class WorkspaceMetadataIndex
         }
     }
 
-    private void UpsertCore(SqliteConnection connection, SqliteTransaction transaction, CaptureItem item)
+    private void UpsertCore(SqliteConnection connection, SqliteTransaction transaction, CaptureItem item, bool knownNew = false)
     {
-        // Reimporting a path replaces its capture ID in JSON. Remove its old search row too.
-        ExecuteNonQuery(connection, transaction,
-            "DELETE FROM captures_fts WHERE id = $id OR id IN (SELECT id FROM captures WHERE file_path = $file_path COLLATE NOCASE);",
-            ("$id", item.Id), ("$file_path", item.FilePath));
-        ExecuteNonQuery(connection, transaction,
-            "DELETE FROM captures WHERE file_path = $file_path COLLATE NOCASE AND id <> $id;",
-            ("$id", item.Id), ("$file_path", item.FilePath));
+        if (!knownNew)
+        {
+            // Reimporting a path replaces its capture ID in JSON. Remove its old search row too.
+            ExecuteNonQuery(connection, transaction,
+                "DELETE FROM captures_fts WHERE id = $id OR id IN (SELECT id FROM captures WHERE file_path = $file_path COLLATE NOCASE);",
+                ("$id", item.Id), ("$file_path", item.FilePath));
+            ExecuteNonQuery(connection, transaction,
+                "DELETE FROM captures WHERE file_path = $file_path COLLATE NOCASE AND id <> $id;",
+                ("$id", item.Id), ("$file_path", item.FilePath));
+        }
 
         using (var command = connection.CreateCommand())
         {
@@ -466,7 +480,7 @@ public sealed partial class WorkspaceMetadataIndex
             .Select(match => match.Value)
             .Where(token => token.Length > 0)
             .Take(12)
-            .Select(token => $"{token}*")
+            .Select(token => $"\"{token}\"*")
             .ToList();
 
         return tokens.Count == 0 ? string.Empty : string.Join(" AND ", tokens);
