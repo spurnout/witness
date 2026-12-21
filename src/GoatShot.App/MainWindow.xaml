@@ -375,7 +375,8 @@
                                     Style="{StaticResource CaptureModeButton}"
                                     ToolTip="Capture every monitor. Receipts hides itself first."
                                     AutomationProperties.Name="Capture the full screen" />
-                            <Button Click="VideoAction_Click"
+                            <Button x:Name="VideoCaptureButton" Click="VideoAction_Click"
+                                    ToolTip="Record a five-second MP4 on the active monitor"
                                     Style="{StaticResource CaptureModeButton}"
                                     AutomationProperties.Name="Record an MP4 video">
                                 <StackPanel Orientation="Horizontal">
@@ -400,7 +401,7 @@
                                     Style="{StaticResource CaptureModeButton}"
                                     AutomationProperties.Name="Save preceding Replay buffer"
                                     ToolTip="Save the configured preceding interval" />
-                            <Button Content="GIF"
+                            <Button x:Name="GifCaptureButton" Content="GIF"
                                     Click="Recording_Click"
                                     Style="{StaticResource CaptureModeButton}"
                                     AutomationProperties.Name="Start or stop GIF recording" />

@@ -24,6 +24,8 @@ public partial class MainWindow : Window
     private string _libraryFilter = "All";
     private bool _allowClose;
     private bool _recordingControlsReady;
+    private bool _savingGif;
+    private bool _recordingMp4;
     private bool _settingsPrewarmQueued;
     private bool _replayStatusSubscribed;
     private SettingsWindow? _prewarmedSettingsWindow;
@@ -129,13 +131,16 @@ public partial class MainWindow : Window
     private void RefreshHotkeySurfaces()
     {
         HotkeyText.Text = string.Join(Environment.NewLine, _services.Hotkeys.RegistrationReport);
-        var instantCapture = _services.Hotkeys.IsRegistered(HotkeyAction.AllInOneCapture)
-            ? _services.Hotkeys.DisplayGesture(HotkeyAction.AllInOneCapture)
-            : string.Empty;
+        var instantCapture = _services.Hotkeys.DisplayGesture(HotkeyAction.AllInOneCapture);
+        if (instantCapture.Length == 0)
+        {
+            instantCapture = _services.Hotkeys.DisplayGesture(HotkeyAction.RegionCapture);
+        }
         EmptyStateHotkeyRun.Text = instantCapture.Length == 0 ? "Region" : instantCapture;
         InstantCaptureHintText.Text = instantCapture.Length == 0
             ? "Set an instant capture shortcut in Settings"
             : $"{instantCapture} = instant region capture";
+        RefreshRecordingCommands();
         RefreshReplaySaveHint();
         ReplayStateButton.ToolTip = "Replay keeps only a bounded local rolling buffer until you save it." +
             DescribeHotkey(HotkeyAction.ToggleReplay, " Arm/pause: {0}");
@@ -176,6 +181,33 @@ public partial class MainWindow : Window
         RecordingCaptureTarget target,
         string? hotkeyProfile = null)
     {
+        if (_savingGif || _recordingMp4)
+        {
+            SetStatus(_savingGif ? "Saving the GIF…" : "The five-second MP4 is in progress.");
+            return;
+        }
+
+        _savingGif = _services.Recording.IsRecording;
+        try
+        {
+            RefreshRecordingCommands();
+            await ToggleGifAsync(target, hotkeyProfile);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException
+            or System.Text.Json.JsonException or Microsoft.Data.Sqlite.SqliteException or System.Runtime.InteropServices.ExternalException)
+        {
+            SetStatus($"GIF recording failed. {ex.Message}");
+            _services.Tray?.ShowCaptureNotification("GIF recording failed. Open Receipts for details.");
+        }
+        finally
+        {
+            _savingGif = false;
+            RefreshRecordingCommands();
+        }
+    }
+
+    private async Task ToggleGifAsync(RecordingCaptureTarget target, string? hotkeyProfile)
+    {
         var recordingSettings = ReadRecordingSettingsFromControls();
         _services.SaveSettings();
         var result = await _services.Recording.ToggleGifRecordingAsync(
@@ -202,6 +234,7 @@ public partial class MainWindow : Window
         SetStatus(result.Message);
         RefreshRecordingSetupText();
     }
+
     public void PickColorCommand() => PickColor();
     public void OcrTextGrabCommand() => OcrRegionCommand();
     public void OpenPixelRulerCommand() => OpenPixelRuler();
@@ -263,6 +296,7 @@ public partial class MainWindow : Window
         UpdateReplayUi(_services.Replay.GetStatus());
 
         _services.AttachTray(this);
+        RefreshRecordingCommands();
         _services.Tray?.UpdateReplayStatus(_services.Replay.GetStatus());
         QueueSettingsPrewarm();
 
@@ -1027,12 +1061,6 @@ public partial class MainWindow : Window
 
     private async Task RunSelectedVideoCaptureAsync()
     {
-        if (_services.Recording.IsRecording)
-        {
-            await ToggleRecordingAsync(RecordingCaptureTarget.ActiveMonitor());
-            return;
-        }
-
         var mode = SelectedComboTag(VideoCaptureTypeBox, "GifMonitor");
         var target = await ResolveVideoTargetAsync(mode);
         if (target is null)
@@ -1251,9 +1279,17 @@ public partial class MainWindow : Window
 
     private async Task RecordShortMp4Async(RecordingCaptureTarget target)
     {
+        if (_recordingMp4 || _savingGif || _services.Recording.IsRecording)
+        {
+            SetStatus(_recordingMp4 ? "An MP4 is already in progress." : "Finish the GIF before recording an MP4.");
+            return;
+        }
+
         var recordingSettings = ReadRecordingSettingsFromControls();
         _services.SaveSettings();
 
+        _recordingMp4 = true;
+        RefreshRecordingCommands();
         var wasVisible = IsVisible;
         if (wasVisible)
         {
@@ -1294,6 +1330,8 @@ public partial class MainWindow : Window
         }
         finally
         {
+            _recordingMp4 = false;
+            RefreshRecordingCommands();
             if (wasVisible)
             {
                 ShowWorkspaceCommand();
@@ -1349,8 +1387,23 @@ public partial class MainWindow : Window
         return settings;
     }
 
+    private void RefreshRecordingCommands()
+    {
+        var active = _services.Recording.IsRecording;
+        var paused = _services.Recording.IsPaused;
+        var busy = _savingGif || _recordingMp4;
+        VideoCaptureButton.IsEnabled = !active && !busy;
+        GifCaptureButton.IsEnabled = !busy;
+        GifCaptureButton.Content = _savingGif ? "Saving…" : active ? "Stop GIF" : "GIF";
+        var action = active ? "Stop and save GIF" : "Start GIF recording";
+        GifCaptureButton.ToolTip = action + DescribeHotkey(HotkeyAction.ToggleRecording);
+        AutomationProperties.SetName(GifCaptureButton, _savingGif ? "Saving GIF" : action);
+        _services.Tray?.UpdateRecordingStatus(active, paused, busy);
+    }
+
     private void RefreshRecordingSetupText()
     {
+        RefreshRecordingCommands();
         if (RecordingSetupText is null)
         {
             return;

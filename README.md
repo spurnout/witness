@@ -57,7 +57,7 @@ The release is self-contained. A separate .NET, FFmpeg, or segmentation installa
 - The overlay's pixel lens follows the cursor and shows the coordinates and hex color under it; `C` copies that color to the clipboard.
 - `Ctrl+Shift+O` (also in the tray as **Grab text from a region**) selects a region and copies the recognized text straight to the clipboard **without saving a capture**. Text that trips the sensitive-data scan is copied redacted. Automation rules keyed to the old OCR-region hotkey profile no longer fire, since no capture is created.
 - Captures record which app and window they came from; click-capturing a window on the overlay stamps that exact window rather than whichever was foreground before the overlay opened. Browser-extension captures also record the page URL (redacted when it carries token-like values). App, window title, and URL are all searchable.
-- GIF and MP4 recording with monitor, window, and region targets
+- Press `Ctrl+Shift+R` to start a GIF on the active monitor and press it again to finish. The **Video** button records a five-second MP4. Both formats also support window and region targets.
 - Optional microphone, system-audio, webcam, cursor, timer, and keystroke overlays
 - Android screenshot, bounded recording, and preview support through an in-process Windows USB/ADB transport, with an external `adb.exe` override for troubleshooting
 
@@ -66,7 +66,7 @@ The release is self-contained. A separate .NET, FFmpeg, or segmentation installa
 Recording offers **Record now** and **Replay** modes. Replay is opt-in; while armed, it continuously retains a duration- and byte-bounded ring of finalized MP4 segments, two seconds each by default. Saving the preceding interval creates one replay receipt in the library without stopping the live buffer; unsaved segments remain ephemeral application data and are neither signed nor library items.
 
 - States are visible in the recording panel, footer, and tray: **Off**, **Armed**, **Paused**, **Saving**, and **Error**. Windows lock, sleep, and display-change transitions temporarily show Replay as suspended while retaining finalized history.
-- Default hotkeys are `Ctrl+Alt+Shift+R` for Arm/Pause Replay and `Ctrl+Shift+PrintScreen` for Save Replay. Both are editable and apply after restart.
+- Default hotkeys are `Ctrl+Alt+Shift+R` for Arm/Pause Replay and `Ctrl+Shift+PrintScreen` for Save Replay. Changes take effect when you save Settings.
 - Capture strategies are chosen monitor, follow cursor monitor, all monitors as one composite, separate synchronized monitor tracks, chosen window, follow foreground window, selected region, and fixed region.
 - The default profile is a 60-second buffer, two-second segments, a 512 MB cap across all tracks, Balanced H.264 at 30 FPS, follow-cursor monitor, cursor enabled, and system audio, microphone, and webcam disabled.
 - Scene indexing and OCR comparison are enabled by default but run locally only after a receipt is saved, never continuously or through an external AI provider. Replay itself remains disabled until consent; automatic arming at sign-in is a separate per-profile option.

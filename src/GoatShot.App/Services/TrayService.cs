@@ -187,6 +187,17 @@ public sealed class TrayService : IDisposable
         });
     }
 
+    public void UpdateRecordingStatus(bool active, bool paused, bool busy)
+    {
+        var toggle = _actionItems[TrayMenuActionKind.ToggleRecording];
+        toggle.Text = active ? "Stop and save GIF" : "Start GIF recording";
+        toggle.Enabled = !busy;
+        var pause = _actionItems[TrayMenuActionKind.ToggleRecordingPause];
+        pause.Text = paused ? "Resume GIF recording" : "Pause GIF recording";
+        pause.Enabled = active && !busy;
+        _actionItems[TrayMenuActionKind.RecordShortMp4].Enabled = !active && !busy;
+    }
+
     public void UpdateReplayStatus(GoatShot.App.Models.ReplayBufferStatus status)
     {
         if (_actionItems.TryGetValue(TrayMenuActionKind.ToggleReplay, out var toggle))

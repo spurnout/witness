@@ -119,7 +119,7 @@ public sealed class RecordingService : IDisposable
                     IsPaused = false,
                     Succeeded = true,
                     OutputPath = _session.OutputPath,
-                    Message = $"Recording {_session.Target.DisplayName} to GIF. Press Pause / resume to pause, or Video again to finish."
+                    Message = $"Recording {_session.Target.DisplayName} to GIF. Choose Stop GIF or use the recording shortcut again to save."
                 });
             }
 
@@ -1292,7 +1292,11 @@ public sealed class RecordingService : IDisposable
             _session = null;
         }
 
-        session?.Dispose();
+        if (session is not null)
+        {
+            session.RequestStop();
+            _ = session.CaptureTask.ContinueWith(_ => session.Dispose(), TaskScheduler.Default);
+        }
     }
 
     private RecordingSession StartSession(string? outputPath = null)
@@ -1313,7 +1317,7 @@ public sealed class RecordingService : IDisposable
     {
         Directory.CreateDirectory(_paths.VideosRoot);
         outputPath = string.IsNullOrWhiteSpace(outputPath)
-            ? Path.Combine(_paths.VideosRoot, $"receipts-recording-{DateTimeOffset.Now:yyyyMMdd-HHmmss}.gif")
+            ? Path.Combine(_paths.VideosRoot, $"receipts-recording-{DateTimeOffset.Now:yyyyMMdd-HHmmss-fff}.gif")
             : Path.GetFullPath(Environment.ExpandEnvironmentVariables(outputPath));
         Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
 
@@ -1330,8 +1334,6 @@ public sealed class RecordingService : IDisposable
 
     private async Task CaptureLoopAsync(RecordingSession session)
     {
-        var stopwatch = Stopwatch.StartNew();
-        var captureInterval = TimeSpan.FromSeconds(1d / Math.Max(1, session.TimingPlan.CaptureFrameRate));
         var nextCaptureDue = TimeSpan.Zero;
         while (!session.StopRequested && session.FrameCount < session.TimingPlan.MaxFrames)
         {
@@ -1346,35 +1348,41 @@ public sealed class RecordingService : IDisposable
                     break;
                 }
 
-                nextCaptureDue = stopwatch.Elapsed + captureInterval;
                 continue;
             }
 
             try
             {
-                var now = stopwatch.Elapsed;
+                var now = session.Elapsed;
                 if (now < nextCaptureDue)
                 {
-                    var delay = nextCaptureDue - now;
-                    if (delay > TimeSpan.Zero)
-                    {
-                        await Task.Delay(delay, session.StopToken);
-                    }
+                    await Task.Delay(Math.Max(1, (int)Math.Ceiling((nextCaptureDue - now).TotalMilliseconds)), session.StopToken);
+                    continue;
                 }
 
                 using var captured = await _screenshots.CaptureRecordingTargetAsync(session.Target);
+                if (session.IsPaused || session.StopRequested)
+                {
+                    continue;
+                }
+
                 using var decorated = DecorateRecordingFrame(
                     captured,
                     _settings.IncludeCursor,
                     session.Settings,
-                    DateTimeOffset.Now - session.StartedAt);
+                    session.Elapsed);
                 session.AddFrame(ResizeFrame(decorated));
-                DuplicateLastGifFrameUntilPaced(session, stopwatch.Elapsed);
+                DuplicateLastGifFrameUntilPaced(session, session.Elapsed);
                 nextCaptureDue = TimeSpan.FromSeconds(session.FrameCount / (double)Math.Max(1, session.TimingPlan.CaptureFrameRate));
+            }
+            catch (OperationCanceledException) when (session.StopRequested)
+            {
+                break;
             }
             catch
             {
-                // Keep recording resilient if a transient screen capture fails.
+                // Avoid a busy loop while the desktop is temporarily unavailable.
+                await Task.Delay(50);
             }
         }
     }
@@ -1391,12 +1399,13 @@ public sealed class RecordingService : IDisposable
         bool addToWorkspace,
         CancellationToken cancellationToken)
     {
+        using var ownedSession = session;
         session.RequestStop();
         await session.CaptureTask;
+        DuplicateLastGifFrameUntilPaced(session, session.Elapsed);
 
         if (session.FrameCount == 0)
         {
-            session.Dispose();
             return new RecordingResult
             {
                 Succeeded = false,
@@ -1408,10 +1417,10 @@ public sealed class RecordingService : IDisposable
         CaptureItem? item = null;
         if (addToWorkspace)
         {
-                item = await _workspaceStore.AddImageFileAsync(
-                    session.OutputPath,
-                    CaptureKind.RecordingGif,
-                    $"GIF recording captured locally from {session.Target.DisplayName}. {session.TimingPlan.Message} Cursor/click visualization and configured fallback overlays were applied.");
+            item = await _workspaceStore.AddImageFileAsync(
+                session.OutputPath,
+                CaptureKind.RecordingGif,
+                $"GIF recording captured locally from {session.Target.DisplayName}. {session.TimingPlan.Message}");
         }
 
         var result = new RecordingResult
@@ -1430,7 +1439,6 @@ public sealed class RecordingService : IDisposable
             result.Message += $" {companionMessage}";
         }
 
-        session.Dispose();
         return result;
     }
 
@@ -1438,12 +1446,12 @@ public sealed class RecordingService : IDisposable
     {
         using var gif = AnimatedGif.AnimatedGif.Create(session.OutputPath, session.TimingPlan.DelayForFrame(0), repeat: 0);
         var frames = session.Frames;
-        for (var index = 0; index < frames.Count; index++)
+        foreach (var (index, delayMs) in session.TimingPlan.EncodingFrames(frames))
         {
             cancellationToken.ThrowIfCancellationRequested();
             await gif.AddFrameAsync(
                 frames[index],
-                session.TimingPlan.DelayForFrame(index),
+                delayMs,
                 GifQuality.Bit8,
                 cancellationToken);
         }
@@ -2168,7 +2176,7 @@ public sealed class RecordingService : IDisposable
         private readonly object _stateGate = new();
         private readonly CancellationTokenSource _stop = new();
         private readonly List<Bitmap> _frames = new();
-        private bool _isPaused;
+        private readonly Stopwatch _activeTime = Stopwatch.StartNew();
 
         public RecordingSession(
             string outputPath,
@@ -2182,7 +2190,6 @@ public sealed class RecordingService : IDisposable
             Target = target;
             TimingPlan = timingPlan;
             AnimationOptions = animationOptions;
-            StartedAt = DateTimeOffset.Now;
         }
 
         public string OutputPath { get; }
@@ -2190,7 +2197,16 @@ public sealed class RecordingService : IDisposable
         public RecordingCaptureTarget Target { get; }
         public GifTimingPlan TimingPlan { get; }
         public AnimationExportOptions AnimationOptions { get; }
-        public DateTimeOffset StartedAt { get; }
+        public TimeSpan Elapsed
+        {
+            get
+            {
+                lock (_stateGate)
+                {
+                    return _activeTime.Elapsed;
+                }
+            }
+        }
         public Task CaptureTask { get; set; } = Task.CompletedTask;
         public CancellationToken StopToken => _stop.Token;
         public bool StopRequested => _stop.IsCancellationRequested;
@@ -2200,7 +2216,7 @@ public sealed class RecordingService : IDisposable
             {
                 lock (_stateGate)
                 {
-                    return _isPaused;
+                    return !_activeTime.IsRunning;
                 }
             }
         }
@@ -2254,7 +2270,9 @@ public sealed class RecordingService : IDisposable
                 var source = _frames[^1];
                 while (_frames.Count < desiredFrameCount)
                 {
-                    _frames.Add((Bitmap)source.Clone());
+                    // Pacing slots are immutable. Keep the full-rate timeline for
+                    // companion video without allocating a bitmap for every repeat.
+                    _frames.Add(source);
                 }
             }
         }
@@ -2263,16 +2281,26 @@ public sealed class RecordingService : IDisposable
         {
             lock (_stateGate)
             {
-                _isPaused = !_isPaused;
-                return _isPaused;
+                if (_activeTime.IsRunning)
+                {
+                    _activeTime.Stop();
+                    return true;
+                }
+
+                _activeTime.Start();
+                return false;
             }
         }
 
         public void RequestStop()
         {
-            if (!_stop.IsCancellationRequested)
+            lock (_stateGate)
             {
-                _stop.Cancel();
+                _activeTime.Stop();
+                if (!_stop.IsCancellationRequested)
+                {
+                    _stop.Cancel();
+                }
             }
         }
 
@@ -2281,7 +2309,7 @@ public sealed class RecordingService : IDisposable
             _stop.Dispose();
             lock (_frameGate)
             {
-                foreach (var frame in _frames)
+                foreach (var frame in _frames.Distinct())
                 {
                     frame.Dispose();
                 }

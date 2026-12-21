@@ -400,7 +400,7 @@ public partial class SettingsWindow
             System.Windows.Threading.DispatcherPriority.Loaded);
     }
 
-    private static (string Message, string BrushKey) DescribeKeybindStatus(ResolvedKeybind keybind, bool conflicting)
+    private (string Message, string BrushKey) DescribeKeybindStatus(ResolvedKeybind keybind, bool conflicting)
     {
         if (!keybind.IsValid)
         {
@@ -415,6 +415,14 @@ public partial class SettingsWindow
         if (!keybind.IsBound)
         {
             return ($"No global shortcut. Default is {keybind.DisplayDefaultGesture}.", "MutedInkBrush");
+        }
+
+        var hotkeys = _services.Hotkeys;
+        if (_listeningKeybindAction is null && hotkeys.RegistrationReport.Count > 0 &&
+            !hotkeys.IsRegistered(keybind.Action) &&
+            hotkeys.Keybinds.Any(current => current.Action == keybind.Action && current.Gesture == keybind.Gesture))
+        {
+            return ("Unavailable in Windows. Choose another shortcut or release it in the other app.", "WarnBrush");
         }
 
         return keybind.IsDefault

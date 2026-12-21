@@ -8,6 +8,7 @@ namespace GoatShot.App.Services;
 public sealed class HotkeyService : IDisposable
 {
     private const int WmHotkey = 0x0312;
+    private const uint ModNoRepeat = 0x4000;
 
     private readonly Dictionary<int, HotkeyAction> _actions = new();
     private readonly List<string> _registrationReport = new();
@@ -34,9 +35,9 @@ public sealed class HotkeyService : IDisposable
 
     public bool IsRegistered(HotkeyAction action) => _actions.ContainsValue(action);
 
-    /// <summary>Gesture currently driving an action, or an empty string when it is unbound.</summary>
+    /// <summary>Only advertise shortcuts currently owned by the app.</summary>
     public string DisplayGesture(HotkeyAction action) =>
-        _keybinds.FirstOrDefault(keybind => keybind.Action == action) is { IsBound: true } keybind
+        IsRegistered(action) && _keybinds.FirstOrDefault(keybind => keybind.Action == action) is { } keybind
             ? keybind.DisplayGesture
             : string.Empty;
 
@@ -118,10 +119,7 @@ public sealed class HotkeyService : IDisposable
         }
 
         _suspended = true;
-        foreach (var id in _actions.Keys)
-        {
-            UnregisterHotKey(_handle, id);
-        }
+        UnregisterAll();
     }
 
     public void Resume()
@@ -132,13 +130,10 @@ public sealed class HotkeyService : IDisposable
         }
 
         _suspended = false;
-        foreach (var registration in KeybindCatalog.BuildRegistrationPlan(_keybinds))
-        {
-            if (_actions.ContainsKey(registration.Id))
-            {
-                RegisterHotKey(_handle, registration.Id, registration.Modifiers, registration.Key);
-            }
-        }
+        // Other applications can claim or release a shortcut while the settings
+        // window is listening. Rebuild both the dispatch map and the visible report.
+        RegisterAll();
+        RegistrationsChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public void Dispose()
@@ -157,7 +152,8 @@ public sealed class HotkeyService : IDisposable
     private void Register(KeybindRegistration registration)
     {
         var label = $"{registration.Label} ({registration.DisplayGesture})";
-        if (RegisterHotKey(_handle, registration.Id, registration.Modifiers, registration.Key))
+        // A held key must not immediately stop a recording or stack capture overlays.
+        if (RegisterHotKey(_handle, registration.Id, registration.Modifiers | ModNoRepeat, registration.Key))
         {
             _actions[registration.Id] = registration.Action;
             _registrationReport.Add($"{label}: active");

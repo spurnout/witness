@@ -23,6 +23,32 @@ public sealed record GifTimingPlan(
 
         return FrameDelaysMs[Math.Abs(frameIndex) % FrameDelaysMs.Count];
     }
+
+    // Source slots can outnumber both actual screen grabs and representable GIF
+    // frames. Round cumulative time, never the duration of every slot independently.
+    internal IEnumerable<(int Index, int DelayMs)> EncodingFrames<T>(IReadOnlyList<T> frames) where T : class
+    {
+        var fastest = TimingMode == "MaxSpeed";
+        var start = 0;
+        var written = 0;
+        for (var end = 1; end <= frames.Count; end++)
+        {
+            var deadline = fastest ? end : (int)Math.Round(end * 100d / CaptureFrameRate, MidpointRounding.AwayFromZero);
+            var delay = deadline - written;
+            if (end < frames.Count && delay < 3000 && ReferenceEquals(frames[end - 1], frames[end]))
+            {
+                continue;
+            }
+
+            if (delay > 0)
+            {
+                yield return (start, delay * 10);
+                written = deadline;
+            }
+
+            start = end;
+        }
+    }
 }
 
 public static class GifTimingPlanner
