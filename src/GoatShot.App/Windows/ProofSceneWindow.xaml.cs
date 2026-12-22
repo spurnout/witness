@@ -16,13 +16,18 @@ public partial class ProofSceneWindow : Window
     private bool _dragging;
     private WpfPoint _dragOffset;
 
-    public ProofSceneWindow()
+    public ProofSceneWindow() : this(recording: false)
+    {
+    }
+
+    internal ProofSceneWindow(bool recording)
     {
         InitializeComponent();
 
         _timer = new DispatcherTimer
         {
-            Interval = TimeSpan.FromMilliseconds(250)
+            // The 10 fps recording check needs motion between consecutive samples.
+            Interval = TimeSpan.FromMilliseconds(recording ? 33 : 250)
         };
         _timer.Tick += Timer_Tick;
         Loaded += ProofSceneWindow_Loaded;

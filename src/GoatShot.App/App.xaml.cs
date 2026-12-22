@@ -602,16 +602,13 @@ public partial class App : System.Windows.Application
         ProofSceneWindow? window = null;
         try
         {
-            window = new ProofSceneWindow
+            window = new ProofSceneWindow(recording: true)
             {
-                Topmost = true
+                ShowActivated = false
             };
             MainWindow = window;
             window.Show();
             await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded);
-            await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
-            window.Activate();
-            window.Focus();
             await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
             window.UpdateLayout();
 
@@ -642,7 +639,7 @@ public partial class App : System.Windows.Application
                 duration,
                 outputPath,
                 settings,
-                RecordingCaptureTarget.Region(captureBounds),
+                RecordingCaptureTarget.ProofWindow(new System.Windows.Interop.WindowInteropHelper(window).Handle),
                 addToWorkspace: false);
 
             var sidecar = Path.ChangeExtension(outputPath, ".proof.json");
@@ -655,7 +652,7 @@ public partial class App : System.Windows.Application
                 SafeContent = "Receipts Proof Scene app-owned WPF window",
                 AudioRequested = false,
                 WebcamRequested = false,
-                Target = "explicit proof-scene window bounds",
+                Target = "Receipts proof window only",
                 Bounds = captureBounds.Display
             }, new JsonSerializerOptions(JsonSerializerDefaults.Web)
             {

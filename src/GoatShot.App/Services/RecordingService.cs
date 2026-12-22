@@ -371,10 +371,13 @@ public sealed class RecordingService : IDisposable
                 try
                 {
                     wgcFrameSource = WindowsGraphicsCaptureFrameSource.Start(target, cancellationToken);
+                    wgcFrameSource.ConfigureMp4Size(normalized);
                     frameSourceSummary = $"Windows.Graphics.Capture frame capture from {wgcFrameSource.SourceName}";
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
+                    wgcFrameSource?.Dispose();
+                    wgcFrameSource = null;
                     frameSourceFallbackNote = FormatFrameSourceFallbackNote(ex);
                 }
             }
@@ -408,11 +411,7 @@ public sealed class RecordingService : IDisposable
                             wgcFrameSource = null;
                         },
                         cancellationToken);
-                    using var decorated = DecorateRecordingFrame(
-                        captured,
-                        _settings.IncludeCursor,
-                        normalized,
-                        stopwatch.IsRunning ? stopwatch.Elapsed : TimeSpan.Zero);
+                    DrawRecordingOverlays(captured.Bitmap, captured, _settings.IncludeCursor, normalized, stopwatch.Elapsed);
                     if (nativeWebcamOverlaySource is not null)
                     {
                         await nativeWebcamOverlaySource.RefreshIfDueAsync(
@@ -422,9 +421,11 @@ public sealed class RecordingService : IDisposable
 
                     var nativeWebcamOverlay = nativeWebcamOverlaySource?.Current;
                     using var composited = nativeWebcamOverlay is null
-                        ? CloneBitmapArgb(decorated)
-                        : ComposeNativeWebcamOverlay(decorated, nativeWebcamOverlay);
-                    using var frame = ResizeFrame(composited, normalized);
+                        ? null
+                        : ComposeNativeWebcamOverlay(captured.Bitmap, nativeWebcamOverlay);
+                    var frame = ResizeFrame(composited ?? captured.Bitmap, normalized);
+                    lastFrame?.Dispose();
+                    lastFrame = frame;
                     if (rawVideo is null)
                     {
                         var attempt = BuildVideoEncoderAttempts(
@@ -462,8 +463,6 @@ public sealed class RecordingService : IDisposable
                     await rawVideo.WriteFrameAsync(frame, cancellationToken);
                     encodedFrameCount = rawVideo.FrameCount;
                     capturedFrameCount++;
-                    lastFrame?.Dispose();
-                    lastFrame = (Bitmap)frame.Clone();
 
                     var pacedFrameCount = DesiredPacedMp4FrameCount(
                         stopwatch.Elapsed,
@@ -613,10 +612,12 @@ public sealed class RecordingService : IDisposable
         CancellationToken cancellationToken)
     {
         var featureRouting = BuildProductionFeatureRouting(normalized);
-        var interval = TimeSpan.FromSeconds(1d / normalized.FramesPerSecond);
         var expectedFrameCount = ExpectedMp4FrameCount(duration, normalized.FramesPerSecond);
+        using var cadence = new RecordingFrameTimer(cancellationToken);
         var stopwatch = new Stopwatch();
         WindowsGraphicsCaptureFrameSource? frameSource = null;
+        CapturedBitmap? front = null;
+        CapturedBitmap? back = null;
         NativeMediaFoundationMp4Encoder.StreamingVideoSession? encoder = null;
         StreamingRecordingAudioSession? streamingAudio = null;
         NativeWebcamOverlaySource? nativeWebcamOverlaySource = null;
@@ -624,6 +625,7 @@ public sealed class RecordingService : IDisposable
         var frameSourceSummary = $"GDI screenshot frame capture from {target.DisplayName}";
         string? frameSourceFallbackNote = null;
         var capturedFrameCount = 0;
+        var reusedSurfaceCount = 0;
         var webcamMessage = normalized.EnableWebcamOverlay
             ? "requested but native camera frame capture was not attempted."
             : "not requested.";
@@ -635,10 +637,15 @@ public sealed class RecordingService : IDisposable
                 try
                 {
                     frameSource = WindowsGraphicsCaptureFrameSource.Start(target, cancellationToken);
+                    frameSource.ConfigureMp4Size(normalized);
+                    front = frameSource.CreateBuffer();
+                    back = frameSource.CreateBuffer();
                     frameSourceSummary = $"Windows.Graphics.Capture frame capture from {frameSource.SourceName}";
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
+                    frameSource?.Dispose();
+                    frameSource = null;
                     frameSourceFallbackNote = FormatFrameSourceFallbackNote(ex);
                 }
             }
@@ -658,23 +665,22 @@ public sealed class RecordingService : IDisposable
                 cancellationToken.ThrowIfCancellationRequested();
                 var currentFrameCount = encoder?.FrameCount ?? 0;
                 var nextDue = TimeSpan.FromSeconds(currentFrameCount / (double)normalized.FramesPerSecond);
-                var delay = nextDue - stopwatch.Elapsed;
-                if (delay > TimeSpan.Zero)
-                {
-                    await Task.Delay(delay, cancellationToken);
-                }
+                cadence.Wait(nextDue - stopwatch.Elapsed);
+                var sampledAt = stopwatch.Elapsed;
 
-                using var captured = await CaptureMp4FrameAsync(
+                var captured = await CaptureMp4FrameAsync(
                     frameSource,
                     target,
-                    currentFrameCount == 0 ? TimeSpan.FromSeconds(1) : interval,
+                    currentFrameCount == 0 ? TimeSpan.FromSeconds(1) : TimeSpan.Zero,
                     ex =>
                     {
                         frameSourceFallbackNote ??= FormatFrameSourceFallbackNote(ex);
                         frameSource?.Dispose();
                         frameSource = null;
                     },
-                    cancellationToken);
+                    cancellationToken,
+                    front);
+                using var ownedCapture = ReferenceEquals(captured, front) ? null : captured;
                 if (encoder is null)
                 {
                     // Cold encoder startup can take longer than several frame intervals.
@@ -690,11 +696,9 @@ public sealed class RecordingService : IDisposable
                     continue;
                 }
 
-                using var decorated = DecorateRecordingFrame(
-                    captured,
-                    _settings.IncludeCursor,
-                    normalized,
-                    stopwatch.IsRunning ? stopwatch.Elapsed : TimeSpan.Zero);
+                DrawRecordingOverlays(captured.Bitmap, captured, _settings.IncludeCursor, normalized, sampledAt);
+                if (frameSource?.ReusedLastSurface == true)
+                    reusedSurfaceCount++;
                 if (nativeWebcamOverlaySource is not null)
                 {
                     await nativeWebcamOverlaySource.RefreshIfDueAsync(DateTimeOffset.Now, cancellationToken);
@@ -702,9 +706,18 @@ public sealed class RecordingService : IDisposable
 
                 var nativeWebcamOverlay = nativeWebcamOverlaySource?.Current;
                 using var composited = nativeWebcamOverlay is null
-                    ? CloneBitmapArgb(decorated)
-                    : ComposeNativeWebcamOverlay(decorated, nativeWebcamOverlay);
-                using var resized = ResizeFrame(composited, normalized);
+                    ? null
+                    : ComposeNativeWebcamOverlay(captured.Bitmap, nativeWebcamOverlay);
+                // Keep the previous sample intact until its missing slots have been
+                // written. Alternate two source buffers instead of cloning every frame.
+                var reuse = ReferenceEquals(captured, front) && composited is null &&
+                    captured.Bitmap.Width == encoder.Width && captured.Bitmap.Height == encoder.Height;
+                var resized = reuse ? captured.Bitmap : ResizeFrame(composited ?? captured.Bitmap, normalized);
+                var previous = lastFrame;
+                using var ownedPrevious = ReferenceEquals(previous, back?.Bitmap) ? null : previous;
+                lastFrame = resized;
+                if (reuse)
+                    (front, back) = (back, front);
                 if (!stopwatch.IsRunning)
                 {
                     stopwatch.Restart();
@@ -715,18 +728,16 @@ public sealed class RecordingService : IDisposable
                         cancellationToken);
                 }
 
+                // Fill only slots missed *before* this sample. Encoder latency is not
+                // a reason to skip the next capture or show this frame in the past.
+                var slot = Mp4SampleSlot(sampledAt, normalized.FramesPerSecond, expectedFrameCount);
+                while (previous is not null && encoder.FrameCount < slot)
+                {
+                    encoder.WriteFrame(previous, cancellationToken);
+                }
+
                 encoder.WriteFrame(resized, cancellationToken);
                 capturedFrameCount++;
-                lastFrame?.Dispose();
-                lastFrame = (Bitmap)resized.Clone();
-
-                var desired = Math.Min(
-                    expectedFrameCount,
-                    Math.Max(encoder.FrameCount, (int)Math.Ceiling(stopwatch.Elapsed.TotalSeconds * normalized.FramesPerSecond)));
-                while (encoder.FrameCount < desired)
-                {
-                    encoder.WriteFrame(lastFrame, cancellationToken);
-                }
             }
 
             if (encoder is null || lastFrame is null || encoder.FrameCount == 0)
@@ -744,6 +755,8 @@ public sealed class RecordingService : IDisposable
             }
 
             var encodedFrameCount = encoder.FrameCount;
+            var pacing = $"Sampled {capturedFrameCount} frames ({reusedSurfaceCount} from the previous Windows image), " +
+                $"added {encodedFrameCount - capturedFrameCount} repeats for timing, encoded {encodedFrameCount}.";
             var audioCaptureSummary = streamingAudio is null
                 ? new StreamingRecordingAudioResult([], 0, [])
                 : await streamingAudio.StopAsync(CancellationToken.None).ConfigureAwait(false);
@@ -762,7 +775,7 @@ public sealed class RecordingService : IDisposable
                 item = await _workspaceStore.AddImageFileAsync(
                     outputPath,
                     CaptureKind.RecordingMp4,
-                    $"MP4 recording streamed directly through native Media Foundation without a temporary image-frame spool for {target.DisplayName}. Encoder: {enginePlan.ProductionEncoder.ChoiceLabel}. Frame source: {frameSourceSummary}.{frameSourceFallbackNote ?? string.Empty} Audio: {audioCaptureSummary.Message} Webcam: {webcamMessage}");
+                    $"MP4 recording streamed directly through native Media Foundation without a temporary image-frame spool for {target.DisplayName}. Encoder: {enginePlan.ProductionEncoder.ChoiceLabel}. Frame source: {frameSourceSummary}.{frameSourceFallbackNote ?? string.Empty} {pacing} Audio: {audioCaptureSummary.Message} Webcam: {webcamMessage}");
             }
 
             var featureSummary = $"Audio: {audioCaptureSummary.Message} Webcam: {webcamMessage}";
@@ -772,8 +785,8 @@ public sealed class RecordingService : IDisposable
                 OutputPath = outputPath,
                 Item = item,
                 Message = item is null
-                    ? $"MP4 recording saved: {outputPath}. Direct Media Foundation stream; captured {capturedFrameCount} frame(s), encoded {encodedFrameCount} paced frame(s). {frameSourceSummary}.{frameSourceFallbackNote ?? string.Empty} {featureSummary}"
-                    : $"MP4 recording saved and indexed: {item.FileName}. Direct Media Foundation stream; captured {capturedFrameCount} frame(s), encoded {encodedFrameCount} paced frame(s). {frameSourceSummary}.{frameSourceFallbackNote ?? string.Empty} {featureSummary}"
+                    ? $"MP4 recording saved: {outputPath}. Direct Media Foundation stream. {pacing} {frameSourceSummary}.{frameSourceFallbackNote ?? string.Empty} {featureSummary}"
+                    : $"MP4 recording saved and indexed: {item.FileName}. Direct Media Foundation stream. {pacing} {frameSourceSummary}.{frameSourceFallbackNote ?? string.Empty} {featureSummary}"
             };
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -792,7 +805,10 @@ public sealed class RecordingService : IDisposable
                 await streamingAudio.DisposeAsync().ConfigureAwait(false);
             }
 
-            lastFrame?.Dispose();
+            if (!ReferenceEquals(lastFrame, back?.Bitmap))
+                lastFrame?.Dispose();
+            front?.Dispose();
+            back?.Dispose();
             encoder?.Dispose();
             nativeWebcamOverlaySource?.Dispose();
             frameSource?.Dispose();
@@ -978,6 +994,9 @@ public sealed class RecordingService : IDisposable
         var frames = (int)Math.Ceiling(Math.Max(0d, duration.TotalSeconds) * fps);
         return Math.Clamp(frames, 1, MaxMp4Frames);
     }
+
+    internal static int Mp4SampleSlot(TimeSpan elapsed, int fps, int totalFrames) =>
+        Math.Clamp((int)Math.Floor(elapsed.TotalSeconds * fps + 0.5), 0, totalFrames - 1);
 
     internal static int DesiredPacedMp4FrameCount(
         TimeSpan elapsed,
@@ -1251,18 +1270,25 @@ public sealed class RecordingService : IDisposable
         RecordingCaptureTarget target,
         TimeSpan timeout,
         Action<Exception> onWgcFallback,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        CapturedBitmap? buffer = null)
     {
         if (wgcFrameSource is null)
         {
+            if (target.RequiredWindowHandle != 0)
+                throw new InvalidOperationException("The proof window requires Windows Graphics Capture. Desktop fallback is disabled.");
             return await _screenshots.CaptureRecordingTargetAsync(target);
         }
 
         try
         {
-            return wgcFrameSource.CaptureFrame(_settings.IncludeCursor, timeout, cancellationToken);
+            if (buffer is null)
+                return wgcFrameSource.CaptureFrame(_settings.IncludeCursor, timeout, cancellationToken);
+
+            wgcFrameSource.CaptureInto(buffer.Bitmap, _settings.IncludeCursor, timeout, cancellationToken);
+            return buffer;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException && target.RequiredWindowHandle == 0)
         {
             onWgcFallback(ex);
             return await _screenshots.CaptureRecordingTargetAsync(target);
@@ -1863,10 +1889,26 @@ public sealed class RecordingService : IDisposable
         }
 
         var resized = new Bitmap(width, height, PixelFormat.Format32bppArgb);
-        using var graphics = Graphics.FromImage(resized);
-        graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-        graphics.DrawImage(source, 0, 0, width, height);
-        return resized;
+        try
+        {
+            if (source.Width == width * 2 && source.Height == height * 2)
+            {
+                RecordingFramePixels.Halve(source, resized);
+            }
+            else
+            {
+                using var graphics = Graphics.FromImage(resized);
+                graphics.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
+                graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                graphics.DrawImage(source, 0, 0, width, height);
+            }
+            return resized;
+        }
+        catch
+        {
+            resized.Dispose();
+            throw;
+        }
     }
 
     internal static (int Width, int Height) ResolveFrameSize(
@@ -1947,6 +1989,13 @@ public sealed class RecordingService : IDisposable
         TimeSpan? elapsed = null)
     {
         var frame = (Bitmap)captured.Bitmap.Clone();
+        DrawRecordingOverlays(frame, captured, includeCursorVisualization, settings, elapsed);
+        return frame;
+    }
+
+    private static void DrawRecordingOverlays(Bitmap frame, CapturedBitmap captured,
+        bool includeCursorVisualization, NormalizedRecordingSettings? settings, TimeSpan? elapsed)
+    {
         using var graphics = Graphics.FromImage(frame);
         graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
 
@@ -1986,8 +2035,10 @@ public sealed class RecordingService : IDisposable
             var cursor = Forms.Cursor.Position;
             var x = cursor.X - captured.Bounds.X;
             var y = cursor.Y - captured.Bounds.Y;
-            if (x >= 0 && y >= 0 && x <= frame.Width && y <= frame.Height)
+            if (x >= 0 && y >= 0 && x < captured.Bounds.Width && y < captured.Bounds.Height)
             {
+                x = x * frame.Width / captured.Bounds.Width;
+                y = y * frame.Height / captured.Bounds.Height;
                 var leftDown = IsKeyDown(VkLButton);
                 var rightDown = IsKeyDown(VkRButton);
                 var middleDown = IsKeyDown(VkMButton);
@@ -1998,8 +2049,6 @@ public sealed class RecordingService : IDisposable
                 }
             }
         }
-
-        return frame;
     }
 
     private static void DrawRecordingBorder(Graphics graphics, Bitmap frame)

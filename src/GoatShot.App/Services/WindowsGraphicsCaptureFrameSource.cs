@@ -34,7 +34,12 @@ public sealed class WindowsGraphicsCaptureFrameSource : IDisposable
     private readonly AutoResetEvent _frameReady = new(false);
     private readonly object _frameGate = new();
     private Direct3D11CaptureFrame? _pendingFrame;
-    private Bitmap? _lastBitmap;
+    private ID3D11Texture2D? _staging;
+    private ID3D11Texture2D? _scaleTexture;
+    private ID3D11ShaderResourceView? _scaleView;
+    private int _divisor = 1;
+    private int _visibleWidth;
+    private int _visibleHeight;
     private bool _disposed;
 
     private WindowsGraphicsCaptureFrameSource(
@@ -62,6 +67,39 @@ public sealed class WindowsGraphicsCaptureFrameSource : IDisposable
     public CaptureBounds Bounds => _bounds;
     public string MonitorName => _sourceName;
     public string SourceName => _sourceName;
+    internal bool ReusedLastSurface { get; private set; }
+
+    internal void ConfigureMp4Size(NormalizedRecordingSettings settings)
+    {
+        if (settings.FramesPerSecond >= 60)
+            RequestFrequentUpdates(_session);
+
+        var (width, height) = RecordingService.ResolveFrameSize(_bounds.Width, _bounds.Height, settings);
+        if (width * 2 == _bounds.Width && height * 2 == _bounds.Height &&
+            (_d3d.Device.CheckFormatSupport(Format.B8G8R8A8_UNorm) & FormatSupport.MipAutogen) != 0)
+        {
+            _divisor = 2;
+        }
+    }
+
+    // The app also targets Windows 10. Query the optional Windows 11 24H2
+    // IGraphicsCaptureSession5 interface without raising the minimum SDK.
+    private static unsafe void RequestFrequentUpdates(GraphicsCaptureSession session)
+    {
+        var iid = new Guid("67c0ea62-1f85-5061-925a-239be0ac09cb");
+        if ((object)session is not WinRT.IWinRTObject projected ||
+            Marshal.QueryInterface(projected.NativeObject.ThisPtr, in iid, out var session5) < 0)
+            return;
+        try
+        {
+            // IInspectable (6 slots), get_MinUpdateInterval, put_MinUpdateInterval.
+            // If unsupported, leave the session's default cadence intact.
+            var methods = *(IntPtr**)session5;
+            var setInterval = (delegate* unmanaged[Stdcall]<IntPtr, long, int>)methods[7];
+            _ = setInterval(session5, 0);
+        }
+        finally { Marshal.Release(session5); }
+    }
 
     public static bool SupportsTarget(RecordingCaptureTarget? target)
     {
@@ -79,6 +117,8 @@ public sealed class WindowsGraphicsCaptureFrameSource : IDisposable
         target = target.Normalize();
         return target.Kind switch
         {
+            RecordingCaptureTargetKind.ActiveWindow when target.RequiredWindowHandle != 0 =>
+                StartWindow(target.RequiredWindowHandle, cancellationToken),
             RecordingCaptureTargetKind.ActiveWindow => StartActiveWindow(cancellationToken),
             RecordingCaptureTargetKind.Region or RecordingCaptureTargetKind.FixedRegion when target.Bounds is not null =>
                 StartSingleMonitorBounds(target, cancellationToken),
@@ -243,77 +283,124 @@ public sealed class WindowsGraphicsCaptureFrameSource : IDisposable
 
     public CapturedBitmap CaptureFrame(bool includeCursor, TimeSpan timeout, CancellationToken cancellationToken)
     {
+        var buffer = CreateBuffer();
+        try
+        {
+            CaptureInto(buffer.Bitmap, includeCursor, timeout, cancellationToken);
+            return buffer;
+        }
+        catch
+        {
+            buffer.Dispose();
+            throw;
+        }
+    }
+
+    internal CapturedBitmap CreateBuffer() => new(
+        new Bitmap(_bounds.Width / _divisor, _bounds.Height / _divisor, PixelFormat.Format32bppArgb),
+        _kind, CopyBounds(_bounds), CopySource(_source));
+
+    internal void CaptureInto(Bitmap outputFrame, bool includeCursor, TimeSpan timeout, CancellationToken cancellationToken)
+    {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        var frame = TakeNextFrame(timeout, cancellationToken);
-        if (frame is not null)
+        cancellationToken.ThrowIfCancellationRequested();
+        using (var frame = TakeNextFrame(timeout, cancellationToken))
         {
-            using (frame)
-            using (var sourceTexture = TextureFromSurface(frame.Surface))
-            using (var bitmap = ReadTextureToBitmap(_d3d.Device, _d3d.Context, sourceTexture))
+            ReusedLastSurface = frame is null;
+            if (frame is not null)
             {
-                StoreLastBitmap(bitmap);
+                using var texture = TextureFromSurface(frame.Surface);
+                StageRegion(texture, frame.ContentSize.Width, frame.ContentSize.Height);
             }
         }
 
-        Bitmap fullFrame;
-        lock (_frameGate)
-        {
-            if (_lastBitmap is null)
-            {
-                throw new TimeoutException("Windows.Graphics.Capture did not deliver an initial recording frame.");
-            }
+        if (_staging is null)
+            throw new TimeoutException("Windows.Graphics.Capture did not deliver an initial recording frame.");
 
-            fullFrame = (Bitmap)_lastBitmap.Clone();
-        }
-
-        Bitmap outputFrame;
-        using (fullFrame)
-        {
-            outputFrame = CropFrameToBounds(fullFrame);
-        }
+        ReadStagedFrame(outputFrame);
 
         if (includeCursor)
         {
             DrawCursorIfInside(outputFrame, _bounds);
         }
-
-        return new CapturedBitmap(
-            outputFrame,
-            _kind,
-            CopyBounds(_bounds),
-            CopySource(_source));
     }
 
-    private Bitmap CropFrameToBounds(Bitmap fullFrame)
+    private void StageRegion(ID3D11Texture2D texture, int contentWidth, int contentHeight)
     {
-        var sourceX = _bounds.X - _itemBounds.X;
-        var sourceY = _bounds.Y - _itemBounds.Y;
-        if (sourceX == 0 &&
-            sourceY == 0 &&
-            _bounds.Width == fullFrame.Width &&
-            _bounds.Height == fullFrame.Height)
+        var description = texture.Description;
+        // Keep a single, region-sized staging surface. A static desktop can reuse its
+        // pixels without copying a full monitor or caching a second GDI bitmap.
+        if (_staging is null)
         {
-            return (Bitmap)fullFrame.Clone();
+            var staging = description;
+            staging.Width = (uint)(_bounds.Width / _divisor);
+            staging.Height = (uint)(_bounds.Height / _divisor);
+            staging.BindFlags = BindFlags.None;
+            staging.CPUAccessFlags = CpuAccessFlags.Read;
+            staging.Usage = ResourceUsage.Staging;
+            staging.MiscFlags = ResourceOptionFlags.None;
+            _staging = _d3d.Device.CreateTexture2D(staging);
+            if (_divisor == 2)
+            {
+                // A two-level mip chain filters the selected region on the GPU.
+                // Only the smaller level crosses the GPU/CPU boundary.
+                var scale = description;
+                scale.Width = (uint)_bounds.Width;
+                scale.Height = (uint)_bounds.Height;
+                scale.MipLevels = 2;
+                scale.Usage = ResourceUsage.Default;
+                scale.CPUAccessFlags = CpuAccessFlags.None;
+                scale.BindFlags = BindFlags.ShaderResource | BindFlags.RenderTarget;
+                scale.MiscFlags = ResourceOptionFlags.GenerateMips;
+                _scaleTexture = _d3d.Device.CreateTexture2D(scale);
+                _scaleView = _d3d.Device.CreateShaderResourceView(_scaleTexture);
+            }
         }
 
-        var source = new Rectangle(
-            Math.Clamp(sourceX, 0, Math.Max(0, fullFrame.Width - 1)),
-            Math.Clamp(sourceY, 0, Math.Max(0, fullFrame.Height - 1)),
-            Math.Min(_bounds.Width, Math.Max(1, fullFrame.Width - Math.Clamp(sourceX, 0, Math.Max(0, fullFrame.Width - 1)))),
-            Math.Min(_bounds.Height, Math.Max(1, fullFrame.Height - Math.Clamp(sourceY, 0, Math.Max(0, fullFrame.Height - 1)))));
-        var output = new Bitmap(_bounds.Width, _bounds.Height, PixelFormat.Format32bppArgb);
-        using var graphics = Graphics.FromImage(output);
-        // Output stays pinned at the recording-start size (the MP4 encoder rejects size
-        // changes mid-recording). If the live frame shrank below those bounds, letterbox
-        // with opaque black; transparent fill turns into GIF artifacts and implicit black
-        // in MP4 anyway.
-        graphics.Clear(Color.Black);
-        graphics.DrawImage(
-            fullFrame,
-            new Rectangle(0, 0, source.Width, source.Height),
-            source,
-            GraphicsUnit.Pixel);
-        return output;
+        var x = _bounds.X - _itemBounds.X;
+        var y = _bounds.Y - _itemBounds.Y;
+        _visibleWidth = Math.Clamp(Math.Min(contentWidth, (int)description.Width) - x, 0, _bounds.Width);
+        _visibleHeight = Math.Clamp(Math.Min(contentHeight, (int)description.Height) - y, 0, _bounds.Height);
+        if (_visibleWidth > 0 && _visibleHeight > 0)
+        {
+            var box = new Vortice.Mathematics.Box(x, y, 0, x + _visibleWidth, y + _visibleHeight, 1);
+            _d3d.Context.CopySubresourceRegion(_scaleTexture ?? _staging, 0, 0, 0, 0, texture, 0, box);
+            if (_scaleTexture is not null)
+            {
+                _d3d.Context.GenerateMips(_scaleView!);
+                _d3d.Context.CopySubresourceRegion(_staging, 0, 0, 0, 0, _scaleTexture, 1, null);
+            }
+        }
+        _visibleWidth /= _divisor;
+        _visibleHeight /= _divisor;
+    }
+
+    private void ReadStagedFrame(Bitmap bitmap)
+    {
+        // Window captures can shrink. Never expose stale pixels outside the new content.
+        if (_visibleWidth != bitmap.Width || _visibleHeight != bitmap.Height)
+        {
+            using var graphics = Graphics.FromImage(bitmap);
+            graphics.Clear(Color.Black);
+        }
+        if (_visibleWidth == 0 || _visibleHeight == 0)
+            return;
+
+        var result = _d3d.Context.Map(_staging!, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.None, out var mapped);
+        if (result.Failure)
+            throw new InvalidOperationException($"Windows.Graphics.Capture staging texture map failed: {result}.");
+        try
+        {
+            var bits = bitmap.LockBits(new Rectangle(0, 0, _visibleWidth, _visibleHeight),
+                ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                RecordingFramePixels.CopyOpaque(mapped.DataPointer, checked((int)mapped.RowPitch),
+                    bits.Scan0, bits.Stride, _visibleWidth, _visibleHeight);
+            }
+            finally { bitmap.UnlockBits(bits); }
+        }
+        finally { _d3d.Context.Unmap(_staging!, 0); }
     }
 
     private Direct3D11CaptureFrame? TakeNextFrame(TimeSpan timeout, CancellationToken cancellationToken)
@@ -322,12 +409,14 @@ public sealed class WindowsGraphicsCaptureFrameSource : IDisposable
         {
             if (_pendingFrame is not null)
             {
+                _frameReady.Reset();
                 var existing = _pendingFrame;
                 _pendingFrame = null;
                 return existing;
             }
         }
 
+        if (timeout == TimeSpan.Zero) return null;
         var wait = WaitHandle.WaitAny([_frameReady, cancellationToken.WaitHandle], timeout);
         cancellationToken.ThrowIfCancellationRequested();
         if (wait == WaitHandle.WaitTimeout)
@@ -337,31 +426,24 @@ public sealed class WindowsGraphicsCaptureFrameSource : IDisposable
 
         lock (_frameGate)
         {
+            _frameReady.Reset();
             var frame = _pendingFrame;
             _pendingFrame = null;
             return frame;
         }
     }
 
-    private void StoreLastBitmap(Bitmap bitmap)
-    {
-        lock (_frameGate)
-        {
-            _lastBitmap?.Dispose();
-            _lastBitmap = (Bitmap)bitmap.Clone();
-        }
-    }
-
     private void OnFrameArrived(Direct3D11CaptureFramePool sender, object args)
     {
-        var next = sender.TryGetNextFrame();
         lock (_frameGate)
         {
+            if (_disposed) return;
+            var next = sender.TryGetNextFrame();
+            if (next is null) return;
             _pendingFrame?.Dispose();
             _pendingFrame = next;
+            _frameReady.Set();
         }
-
-        _frameReady.Set();
     }
 
     private static Forms.Screen ResolveScreen(string? monitorName)
@@ -588,64 +670,6 @@ public sealed class WindowsGraphicsCaptureFrameSource : IDisposable
         }
     }
 
-    private static Bitmap ReadTextureToBitmap(ID3D11Device device, ID3D11DeviceContext context, ID3D11Texture2D sourceTexture)
-    {
-        var description = sourceTexture.Description;
-        var stagingDescription = description;
-        stagingDescription.BindFlags = BindFlags.None;
-        stagingDescription.CPUAccessFlags = CpuAccessFlags.Read;
-        stagingDescription.Usage = ResourceUsage.Staging;
-        stagingDescription.MiscFlags = ResourceOptionFlags.None;
-
-        using var staging = device.CreateTexture2D(stagingDescription);
-        context.CopyResource(staging, sourceTexture);
-        context.Flush();
-
-        var mapResult = context.Map(staging, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.None, out var mapped);
-        if (mapResult.Failure)
-        {
-            throw new InvalidOperationException($"Windows.Graphics.Capture staging texture map failed: {mapResult}.");
-        }
-
-        try
-        {
-            return CopyMappedBgraToBitmap(mapped, (int)description.Width, (int)description.Height);
-        }
-        finally
-        {
-            context.Unmap(staging, 0);
-        }
-    }
-
-    private static Bitmap CopyMappedBgraToBitmap(MappedSubresource mapped, int width, int height)
-    {
-        var bitmap = new Bitmap(width, height, PixelFormat.Format32bppArgb);
-        var bits = bitmap.LockBits(
-            new Rectangle(0, 0, width, height),
-            ImageLockMode.WriteOnly,
-            PixelFormat.Format32bppArgb);
-        try
-        {
-            var rowBytes = checked(width * 4);
-            var buffer = new byte[rowBytes];
-            for (var y = 0; y < height; y++)
-            {
-                Marshal.Copy(IntPtr.Add(mapped.DataPointer, checked((int)(y * mapped.RowPitch))), buffer, 0, rowBytes);
-                for (var x = 3; x < rowBytes; x += 4)
-                {
-                    buffer[x] = byte.MaxValue;
-                }
-
-                Marshal.Copy(buffer, 0, IntPtr.Add(bits.Scan0, y * bits.Stride), rowBytes);
-            }
-        }
-        finally
-        {
-            bitmap.UnlockBits(bits);
-        }
-
-        return bitmap;
-    }
 
     private static void DrawCursorIfInside(Bitmap bitmap, CaptureBounds bounds)
     {
@@ -661,7 +685,7 @@ public sealed class WindowsGraphicsCaptureFrameSource : IDisposable
 
         var x = cursorInfo.PtScreenPos.X - bounds.X;
         var y = cursorInfo.PtScreenPos.Y - bounds.Y;
-        if (x < 0 || y < 0 || x > bounds.Width || y > bounds.Height)
+        if (x < 0 || y < 0 || x >= bounds.Width || y >= bounds.Height)
         {
             return;
         }
@@ -670,7 +694,8 @@ public sealed class WindowsGraphicsCaptureFrameSource : IDisposable
         var hdc = graphics.GetHdc();
         try
         {
-            DrawIconEx(hdc, x, y, cursorInfo.HCursor, 0, 0, 0, IntPtr.Zero, DiNormal);
+            DrawIconEx(hdc, x * bitmap.Width / bounds.Width, y * bitmap.Height / bounds.Height,
+                cursorInfo.HCursor, 0, 0, 0, IntPtr.Zero, DiNormal);
         }
         finally
         {
@@ -680,21 +705,19 @@ public sealed class WindowsGraphicsCaptureFrameSource : IDisposable
 
     public void Dispose()
     {
-        if (_disposed)
-        {
-            return;
-        }
-
-        _disposed = true;
-        _session.Dispose();
-        _framePool.Dispose();
         lock (_frameGate)
         {
+            if (_disposed) return;
+            _disposed = true;
             _pendingFrame?.Dispose();
             _pendingFrame = null;
-            _lastBitmap?.Dispose();
-            _lastBitmap = null;
         }
+        _framePool.FrameArrived -= OnFrameArrived;
+        _session.Dispose();
+        _framePool.Dispose();
+        _scaleView?.Dispose();
+        _scaleTexture?.Dispose();
+        _staging?.Dispose();
 
         _frameReady.Dispose();
         if (_winrtDevicePtr != IntPtr.Zero)

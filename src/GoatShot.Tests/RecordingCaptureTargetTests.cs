@@ -6,6 +6,16 @@ namespace GoatShot.Tests;
 public sealed class RecordingCaptureTargetTests
 {
     [TestMethod]
+    public void ProofTarget_KeepsExplicitWindowThroughNormalization()
+    {
+        var target = RecordingCaptureTarget.ProofWindow(123).Normalize();
+        Assert.AreEqual(RecordingCaptureTargetKind.ActiveWindow, target.Kind);
+        Assert.AreEqual((nint)123, target.RequiredWindowHandle);
+        Assert.IsFalse(target.UsesExplicitBounds);
+        Assert.ThrowsExactly<ArgumentException>(() => RecordingCaptureTarget.ProofWindow(0));
+    }
+
+    [TestMethod]
     public void Region_NormalizesBoundsAndMapsFrameCaptureKind()
     {
         var target = RecordingCaptureTarget.Region(new CaptureBounds

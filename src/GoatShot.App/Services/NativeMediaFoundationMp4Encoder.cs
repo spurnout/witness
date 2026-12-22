@@ -647,22 +647,7 @@ public static class NativeMediaFoundationMp4Encoder
             PixelFormat.Format32bppArgb);
         try
         {
-            var stride = data.Stride;
-            var absoluteStride = Math.Abs(stride);
-            var row = new byte[rowBytes];
-            for (var y = 0; y < bitmap.Height; y++)
-            {
-                var sourceRow = stride < 0
-                    ? IntPtr.Add(data.Scan0, (bitmap.Height - 1 - y) * absoluteStride)
-                    : IntPtr.Add(data.Scan0, y * stride);
-                Marshal.Copy(sourceRow, row, 0, rowBytes);
-                for (var alpha = 3; alpha < rowBytes; alpha += 4)
-                {
-                    row[alpha] = byte.MaxValue;
-                }
-
-                Marshal.Copy(row, 0, IntPtr.Add(destination, y * rowBytes), rowBytes);
-            }
+            RecordingFramePixels.CopyOpaque(data.Scan0, data.Stride, destination, rowBytes, data.Width, data.Height);
         }
         finally
         {

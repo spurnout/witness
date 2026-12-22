@@ -5,6 +5,7 @@ public sealed class RecordingCaptureTarget
     public RecordingCaptureTargetKind Kind { get; init; } = RecordingCaptureTargetKind.ActiveMonitor;
     public CaptureBounds? Bounds { get; init; }
     public string Label { get; init; } = string.Empty;
+    internal nint RequiredWindowHandle { get; init; }
 
     public bool IsActiveMonitor => Kind == RecordingCaptureTargetKind.ActiveMonitor;
     public bool UsesExplicitBounds => Bounds is not null &&
@@ -48,6 +49,19 @@ public sealed class RecordingCaptureTarget
         Label = "active window"
     };
 
+    internal static RecordingCaptureTarget ProofWindow(nint handle)
+    {
+        if (handle == 0)
+            throw new ArgumentException("A proof window handle is required.", nameof(handle));
+
+        return new RecordingCaptureTarget
+        {
+            Kind = RecordingCaptureTargetKind.ActiveWindow,
+            RequiredWindowHandle = handle,
+            Label = "Receipts proof window"
+        };
+    }
+
     public static RecordingCaptureTarget Region(CaptureBounds bounds) => new()
     {
         Kind = RecordingCaptureTargetKind.Region,
@@ -65,6 +79,7 @@ public sealed class RecordingCaptureTarget
         return new RecordingCaptureTarget
         {
             Kind = Kind,
+            RequiredWindowHandle = RequiredWindowHandle,
             Bounds = Bounds is null ? null : CopyBounds(Bounds),
             Label = Label.Trim()
         };
