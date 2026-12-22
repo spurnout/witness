@@ -329,7 +329,9 @@ public sealed class RecordingService : IDisposable
 
         if (SelectMp4CaptureArchitecture(enginePlan) == Mp4CaptureArchitecture.StreamingMediaFoundation)
         {
-            return await RecordStreamingProductionAsync(
+            // Keep Media Foundation creation, writes and finalization in the MTA.
+            // Blocking the UI dispatcher here also freezes app-owned capture targets.
+            return await Task.Run(() => RecordStreamingProductionAsync(
                 duration,
                 outputPath,
                 recordingSettings,
@@ -338,7 +340,7 @@ public sealed class RecordingService : IDisposable
                 capabilities,
                 enginePlan,
                 addToWorkspace,
-                cancellationToken);
+                cancellationToken), cancellationToken);
         }
 
         var tempRoot = Path.Combine(_paths.TempRoot, $"mp4-recording-{Guid.NewGuid():N}");
@@ -673,6 +675,21 @@ public sealed class RecordingService : IDisposable
                         frameSource = null;
                     },
                     cancellationToken);
+                if (encoder is null)
+                {
+                    // Cold encoder startup can take longer than several frame intervals.
+                    // Use this capture only for sizing and start the timeline on fresh pixels.
+                    var (width, height) = ResolveFrameSize(captured.Bitmap.Width, captured.Bitmap.Height, normalized);
+                    encoder = NativeMediaFoundationMp4Encoder.StartStreamingVideo(
+                        outputPath,
+                        normalized,
+                        enginePlan.ProductionEncoder,
+                        width,
+                        height,
+                        featureRouting.ReserveAudioStream);
+                    continue;
+                }
+
                 using var decorated = DecorateRecordingFrame(
                     captured,
                     _settings.IncludeCursor,
@@ -688,15 +705,8 @@ public sealed class RecordingService : IDisposable
                     ? CloneBitmapArgb(decorated)
                     : ComposeNativeWebcamOverlay(decorated, nativeWebcamOverlay);
                 using var resized = ResizeFrame(composited, normalized);
-                if (encoder is null)
+                if (!stopwatch.IsRunning)
                 {
-                    encoder = NativeMediaFoundationMp4Encoder.StartStreamingVideo(
-                        outputPath,
-                        normalized,
-                        enginePlan.ProductionEncoder,
-                        resized.Width,
-                        resized.Height,
-                        featureRouting.ReserveAudioStream);
                     stopwatch.Restart();
                     streamingAudio = StartStreamingRecordingAudio(
                         recordingSettings,
